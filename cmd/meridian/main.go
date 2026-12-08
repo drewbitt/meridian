@@ -175,20 +175,8 @@ func syncGoogleHealthForAllUsers(app *pocketbase.PocketBase) {
 		if errors.Is(syncErr, ingest.ErrSleepPending) {
 			slog.Info("google health sleep still processing", "user_id", s.GetString("user"))
 		}
-		// Use RefreshSchedule so nap detection + post-nap notifications work.
 		if err := services.RefreshSchedule(app, s.GetString("user")); err != nil {
 			slog.Error("schedule update after sync failed", "user_id", s.GetString("user"), "error", err)
-		}
-		// Reconcile a summary that was withheld while today's main sleep was
-		// still processing. RunMorningJob is idempotent.
-		if err := services.RunMorningJob(app, s.GetString("user")); err != nil {
-			slog.Error(
-				"daily summary reconciliation after sync failed",
-				"user_id",
-				s.GetString("user"),
-				"error",
-				err,
-			)
 		}
 	}
 }
