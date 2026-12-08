@@ -32,11 +32,11 @@ func TestComputeUserSchedule_NoSleepDataHasNoForecast(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	schedule, points, debt, err := ComputeUserSchedule(app, user.Id)
+	schedule, debt, err := ComputeUserSchedule(app, user.Id)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(points) != 0 || len(schedule.Points) != 0 {
+	if len(schedule.Points) != 0 {
 		t.Error("empty account received a forecast")
 	}
 	if schedule.MorningWake.IsZero() {

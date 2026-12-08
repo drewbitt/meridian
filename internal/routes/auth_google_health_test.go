@@ -81,7 +81,7 @@ func TestGoogleHealthAuthorize_RedirectUsesLeastPrivilegeOfflinePKCE(t *testing.
 				t.Errorf("scope = %q", query.Get("scope"))
 			}
 
-			userID, verifier, err := verifyState(app, query.Get("state"))
+			userID, verifier, err := consumeGoogleHealthState(query.Get("state"))
 			if err != nil {
 				t.Fatalf("verify state: %v", err)
 			}
@@ -162,22 +162,19 @@ func TestGoogleHealthAuthorize_UsesEnvironmentCredentials(t *testing.T) {
 	}).Test(t)
 }
 
-func TestVerifyState_RejectsTampering(t *testing.T) {
-	app := setupApp(t)
-	defer app.Cleanup()
-
-	state := signState(app, "user-id", "nonce", "verifier")
+func TestConsumeGoogleHealthState_RejectsTampering(t *testing.T) {
+	state := newGoogleHealthState("user-id", "verifier")
 	if strings.Contains(state, "verifier") {
 		t.Fatal("PKCE verifier leaked into browser-visible state")
 	}
-	if _, _, err := verifyState(app, state+"tampered"); err == nil {
+	if _, _, err := consumeGoogleHealthState(state + "tampered"); err == nil {
 		t.Fatal("tampered state was accepted")
 	}
-	userID, verifier, err := verifyState(app, state)
+	userID, verifier, err := consumeGoogleHealthState(state)
 	if err != nil || userID != "user-id" || verifier != "verifier" {
 		t.Fatalf("valid state = user:%q verifier:%q err:%v", userID, verifier, err)
 	}
-	if _, _, err := verifyState(app, state); !errors.Is(err, errInvalidState) {
+	if _, _, err := consumeGoogleHealthState(state); !errors.Is(err, errInvalidState) {
 		t.Fatalf("reused state error = %v, want %v", err, errInvalidState)
 	}
 }

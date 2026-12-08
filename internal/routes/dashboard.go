@@ -1,7 +1,6 @@
 package routes
 
 import (
-	"encoding/json"
 	"net/http"
 	"time"
 
@@ -28,55 +27,23 @@ func registerDashboardRoutes(se *core.ServeEvent, app core.App) {
 		resolvedHabits := services.ResolveAllHabits(app, userID, schedule, services.UserLocation(app, userID))
 		return render(re, templates.Dashboard(schedule, debt, resolvedHabits))
 	})
-
 }
 
 func loadTodayData(app core.App, userID string) (engine.Schedule, engine.SleepDebt, error) {
-	loc := services.UserLocation(app, userID)
-	today := services.PocketBaseDate(time.Now().In(loc))
+	settings, _ := app.FindFirstRecordByFilter("settings", "user = {:user}", map[string]any{"user": userID})
+	now := time.Now().In(services.LocationFromSettings(settings))
 
 	// Try loading cached schedule.
 	scheduleRec, err := app.FindFirstRecordByFilter("energy_schedules",
 		"user = {:user} && date = {:date}",
-		map[string]any{"user": userID, "date": today},
+		map[string]any{"user": userID, "date": services.PocketBaseDate(now)},
 	)
-	if err == nil && scheduleRec != nil {
-		var points []engine.EnergyPoint
-		raw := scheduleRec.Get("schedule_json")
-		data, err := json.Marshal(raw)
-		if err == nil {
-			err = json.Unmarshal(data, &points)
+	if err == nil {
+		schedule, err := services.DecodeCachedSchedule(scheduleRec, settings, now)
+		if err == nil && len(schedule.Points) > 0 {
+			return schedule, services.ComputeUserDebt(app, userID), nil
 		}
-		if err == nil && len(points) > 0 {
-			wakeTime := scheduleRec.GetDateTime("wake_time").Time()
-			settings, _ := app.FindFirstRecordByFilter("settings", "user = {:user}", map[string]any{"user": userID})
-			sleepNeed := 8.0
-			if settings != nil && settings.GetFloat("sleep_need_hours") > 0 {
-				sleepNeed = settings.GetFloat("sleep_need_hours")
-			}
-			schedule := engine.ClassifyZonesForSleepNeed(points, wakeTime, sleepNeed)
-			schedule.Confidence = engine.ForecastConfidence(scheduleRec.GetString("confidence"))
-			schedule.ConfidenceReason = scheduleRec.GetString("confidence_reason")
-			schedule.ObservedNights = scheduleRec.GetInt("observed_nights")
-			schedule.IsEstimate = scheduleRec.GetBool("is_estimate")
-			// Solar anchors are derived rather than cached. Restore them so
-			// sunrise/sunset habits resolve on every request, not only on the
-			// first uncached computation.
-			if settings != nil {
-				schedule.LastSync = services.GoogleHealthLastAttempt(settings)
-			}
-			lat, lng, _ := services.CoordinatesFromSettings(settings)
-			solar := services.GetSolarTimes(lat, lng, time.Now().In(loc), false)
-			schedule.Sunrise = solar.Sunrise.In(loc)
-			schedule.Sunset = solar.Sunset.In(loc)
-			// Still need fresh debt calculation (debt isn't cached).
-			debt := services.ComputeUserDebt(app, userID)
-			return schedule, debt, nil
-		}
-		// Cached data corrupt or empty — fall through to recompute.
 	}
 
-	// No cached schedule — compute on the fly.
-	schedule, _, debt, err := services.ComputeUserSchedule(app, userID)
-	return schedule, debt, err
+	return services.ComputeUserSchedule(app, userID)
 }

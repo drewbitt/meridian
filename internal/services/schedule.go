@@ -1,7 +1,9 @@
 package services
 
 import (
+	"database/sql"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"time"
@@ -10,62 +12,61 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 )
 
-var errNoRecords = errors.New("failed to load records")
-
 const maxForecastWakeAge = 20 * time.Hour
 
-func loadUserRecords(app core.App, userID string) (records []*core.Record, settings *core.Record, sleepNeed float64, loc *time.Location) {
-	// Load settings first so we can use the user's timezone for the date window.
-	sleepNeed = 8.0
-	loc = time.Local
-	settings, err := app.FindFirstRecordByFilter("settings", "user = {:user}", map[string]any{"user": userID})
-	if err == nil {
-		if sn := settings.GetFloat("sleep_need_hours"); sn > 0 {
-			sleepNeed = sn
-		}
-		loc = LocationFromSettings(settings)
-	} else {
-		settings = nil // ensure nil on error
+func loadUserRecords(app core.App, userID string) (records []*core.Record, settings *core.Record, now time.Time, err error) {
+	settings, err = app.FindFirstRecordByFilter("settings", "user = {:user}", map[string]any{"user": userID})
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, time.Time{}, fmt.Errorf("load settings: %w", err)
 	}
 
-	fourteenDaysAgo := PocketBaseDate(time.Now().In(loc).AddDate(0, 0, -14))
+	now = time.Now().In(LocationFromSettings(settings))
 	records, err = app.FindRecordsByFilter(
 		"sleep_records",
 		"user = {:user} && date >= {:since}",
 		"-date", 0, 0,
-		map[string]any{"user": userID, "since": fourteenDaysAgo},
+		map[string]any{"user": userID, "since": PocketBaseDate(now.AddDate(0, 0, -14))},
 	)
 	if err != nil {
-		return nil, settings, sleepNeed, loc
+		return nil, nil, time.Time{}, fmt.Errorf("load sleep records: %w", err)
 	}
-	return records, settings, sleepNeed, loc
+	return records, settings, now, nil
+}
+
+func sleepNeedHours(settings *core.Record) float64 {
+	if settings != nil {
+		if hours := settings.GetFloat("sleep_need_hours"); hours > 0 {
+			return hours
+		}
+	}
+	return 8
 }
 
 // ComputeUserDebt loads sleep records and settings for a user, then
 // computes the current sleep debt.
 func ComputeUserDebt(app core.App, userID string) engine.SleepDebt {
-	records, _, sleepNeed, loc := loadUserRecords(app, userID)
-	if records == nil {
+	records, settings, now, err := loadUserRecords(app, userID)
+	if err != nil {
 		return engine.SleepDebt{}
 	}
-	engineRecords, _ := ConvertSleepRecords(records, loc)
-	return engine.CalculateSleepDebt(engineRecords, sleepNeed, time.Now().In(loc))
+	engineRecords, _ := ConvertSleepRecords(records, now.Location())
+	return engine.CalculateSleepDebt(engineRecords, sleepNeedHours(settings), now)
 }
 
-// ComputeUserSchedule loads sleep records and settings for a user, then
-// computes the energy schedule, sleep debt, and wake time.
-// Returns the classified schedule, its classified prediction points for
-// caching, and the sleep debt. Persisting classified points preserves
-// nap-recovery zones when a cached schedule is loaded without sleep periods.
-func ComputeUserSchedule(app core.App, userID string) (engine.Schedule, []engine.EnergyPoint, engine.SleepDebt, error) {
-	records, settings, sleepNeed, loc := loadUserRecords(app, userID)
-	if records == nil {
-		return engine.Schedule{}, nil, engine.SleepDebt{}, errNoRecords
+// ComputeUserSchedule loads sleep records and settings to compute a user's forecast and sleep debt.
+func ComputeUserSchedule(app core.App, userID string) (engine.Schedule, engine.SleepDebt, error) {
+	records, settings, now, err := loadUserRecords(app, userID)
+	if err != nil {
+		return engine.Schedule{}, engine.SleepDebt{}, err
 	}
+	engineRecords, periods := ConvertSleepRecords(records, now.Location())
+	schedule, debt := computeSchedule(engineRecords, periods, settings, now)
+	return schedule, debt, nil
+}
 
-	now := time.Now().In(loc)
-
-	engineRecords, periods := ConvertSleepRecords(records, loc)
+func computeSchedule(engineRecords []engine.SleepRecord, periods []engine.SleepPeriod, settings *core.Record, now time.Time) (engine.Schedule, engine.SleepDebt) {
+	loc := now.Location()
+	sleepNeed := sleepNeedHours(settings)
 	debt := engine.CalculateSleepDebt(engineRecords, sleepNeed, now)
 
 	// Determine the end of the most recent main-sleep episode. Broken sleep
@@ -80,7 +81,7 @@ func ComputeUserSchedule(app core.App, userID string) (engine.Schedule, []engine
 			MorningWake:       morningWake,
 			AwaitingSleepData: settings != nil && settings.GetString("google_health_access_token") != "",
 			LastSync:          GoogleHealthLastAttempt(settings),
-		}, nil, debt, nil
+		}, debt
 	}
 	if !hasRecentMainSleep {
 		// An old record or a nap by itself is not enough to say where today's
@@ -93,7 +94,7 @@ func ComputeUserSchedule(app core.App, userID string) (engine.Schedule, []engine
 			ObservedNights:    debt.ObservedNights,
 			AwaitingSleepData: settings != nil && settings.GetString("google_health_access_token") != "",
 			LastSync:          GoogleHealthLastAttempt(settings),
-		}, nil, debt, nil
+		}, debt
 	}
 
 	timing := estimateSleepTiming(periods, now, loc)
@@ -117,7 +118,7 @@ func ComputeUserSchedule(app core.App, userID string) (engine.Schedule, []engine
 			ObservedNights:   debt.ObservedNights,
 			IsEstimate:       debt.IsEstimate,
 			LastSync:         GoogleHealthLastAttempt(settings),
-		}, nil, debt, nil
+		}, debt
 	}
 
 	// Build params with chronotype and debt adjustments.
@@ -193,7 +194,29 @@ func ComputeUserSchedule(app core.App, userID string) (engine.Schedule, []engine
 	schedule.Sunrise = solar.Sunrise.In(loc)
 	schedule.Sunset = solar.Sunset.In(loc)
 
-	return schedule, schedule.Points, debt, nil
+	return schedule, debt
+}
+
+// DecodeCachedSchedule restores the forecast and local anchors from a saved schedule.
+func DecodeCachedSchedule(record, settings *core.Record, now time.Time) (engine.Schedule, error) {
+	var points []engine.EnergyPoint
+	if err := record.UnmarshalJSONField("schedule_json", &points); err != nil {
+		return engine.Schedule{}, fmt.Errorf("decode cached schedule: %w", err)
+	}
+	loc := now.Location()
+	wake := record.GetDateTime("wake_time").Time().In(loc)
+	schedule := engine.ClassifyZonesForSleepNeed(points, wake, sleepNeedHours(settings))
+	schedule.MorningWake = wake
+	schedule.Confidence = engine.ForecastConfidence(record.GetString("confidence"))
+	schedule.ConfidenceReason = record.GetString("confidence_reason")
+	schedule.ObservedNights = record.GetInt("observed_nights")
+	schedule.IsEstimate = record.GetBool("is_estimate")
+	schedule.LastSync = GoogleHealthLastAttempt(settings)
+	lat, lng, _ := CoordinatesFromSettings(settings)
+	solar := GetSolarTimes(lat, lng, now, false)
+	schedule.Sunrise = solar.Sunrise.In(loc)
+	schedule.Sunset = solar.Sunset.In(loc)
+	return schedule, nil
 }
 
 // DetermineMorningWake finds the end of the most recent main-sleep episode.
@@ -285,35 +308,27 @@ func predictionSleepPeriods(periods []engine.SleepPeriod, wake time.Time) []engi
 	return relevant
 }
 
-// RefreshScheduleIfNeeded recomputes and stores the energy schedule for a user
-// if the current cached schedule is stale (e.g., after new sleep data arrives).
-// When a new nap is detected, it sends a post-nap notification instead of a
-// "good morning" notification. Returns true if the schedule was updated.
-func RefreshScheduleIfNeeded(app core.App, userID string) (bool, error) {
-	records, _, _, loc := loadUserRecords(app, userID)
-	if records == nil {
-		return false, errNoRecords
-	}
-
-	schedule, rawPoints, _, err := ComputeUserSchedule(app, userID)
+// RefreshSchedule recomputes the cached schedule after an import and checks for a recent nap.
+func RefreshSchedule(app core.App, userID string) error {
+	records, settings, now, err := loadUserRecords(app, userID)
 	if err != nil {
-		return false, err
+		return err
 	}
-	if err := storeSchedule(app, userID, schedule, rawPoints); err != nil {
-		return false, err
+	engineRecords, periods := ConvertSleepRecords(records, now.Location())
+	schedule, _ := computeSchedule(engineRecords, periods, settings, now)
+	if _, err := storeSchedule(app, userID, schedule, now); err != nil {
+		return err
 	}
 
 	// Check if any nap just ended (within last 5 min) and send a post-nap notification.
-	_, periods := ConvertSleepRecords(records, loc)
-	now := time.Now()
 	for _, p := range periods {
 		if p.IsNap && now.Sub(p.End) < 5*time.Minute && now.After(p.End) {
-			SendPostNapNotification(app, userID, p.End)
+			sendPostNapNotification(settings, userID)
 			break
 		}
 	}
 
-	return true, nil
+	return nil
 }
 
 type sleepTimingEstimate struct {

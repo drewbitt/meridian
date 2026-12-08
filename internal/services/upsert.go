@@ -1,6 +1,9 @@
 package services
 
 import (
+	"database/sql"
+	"errors"
+
 	"github.com/drewbitt/meridian/internal/ingest"
 	"github.com/pocketbase/pocketbase/core"
 )
@@ -17,27 +20,24 @@ func UpsertSleepRecord(app core.App, userID string, rec ingest.SleepRecord) (*co
 		filter = "user = {:user} && source = {:source} && sleep_start = {:start}"
 		params = map[string]any{"user": userID, "source": rec.Source, "start": PocketBaseDateTime(rec.SleepStart)}
 	}
-	existing, _ := app.FindFirstRecordByFilter("sleep_records", filter, params)
-	if rec.Source == ingest.SourceGoogleHealth {
+	record, err := app.FindFirstRecordByFilter("sleep_records", filter, params)
+	if errors.Is(err, sql.ErrNoRows) && rec.Source == ingest.SourceGoogleHealth {
 		// Absorb an overlapping legacy Fitbit row during the first Google
 		// Health backfill instead of retaining two copies of the same sleep.
-		if existing == nil {
-			existing, _ = app.FindFirstRecordByFilter(
-				"sleep_records",
-				"user = {:user} && source = 'fitbit' && sleep_start < {:end} && sleep_end > {:start}",
-				map[string]any{
-					"user":  userID,
-					"start": PocketBaseDateTime(rec.SleepStart),
-					"end":   PocketBaseDateTime(rec.SleepEnd),
-				},
-			)
-		}
+		record, err = app.FindFirstRecordByFilter(
+			"sleep_records",
+			"user = {:user} && source = 'fitbit' && sleep_start < {:end} && sleep_end > {:start}",
+			map[string]any{
+				"user":  userID,
+				"start": PocketBaseDateTime(rec.SleepStart),
+				"end":   PocketBaseDateTime(rec.SleepEnd),
+			},
+		)
 	}
-
-	var record *core.Record
-	if existing != nil {
-		record = existing
-	} else {
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
 		collection, err := app.FindCollectionByNameOrId("sleep_records")
 		if err != nil {
 			return nil, err
