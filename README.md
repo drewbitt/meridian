@@ -191,6 +191,8 @@ cd meridian
 
 The development server is at [http://127.0.0.1:8090](http://127.0.0.1:8090). Air reloads the Go process while templ and Tailwind watch their source files.
 
+For agent-assisted Go work, run `git submodule update --init .agents/skills` to make the pinned Go skill guides available under `.agents/skills/skills/`.
+
 Useful tasks:
 
 ```bash
