@@ -454,6 +454,22 @@ func TestParseAppleHealthXML_DeduplicatesIdenticalRecords(t *testing.T) {
 	}
 }
 
+func TestParseAppleHealthXML_SeparatesSleepSessions(t *testing.T) {
+	t.Parallel()
+	input := `<HealthData>
+		<Record type="HKCategoryTypeIdentifierSleepAnalysis" value="HKCategoryValueSleepAnalysisAsleepDeep" startDate="2024-03-10T23:00:00-05:00" endDate="2024-03-11T07:00:00-05:00"/>
+		<Record type="HKCategoryTypeIdentifierSleepAnalysis" value="HKCategoryValueSleepAnalysisAsleepCore" startDate="2024-03-10T14:00:00-05:00" endDate="2024-03-10T14:30:00-05:00"/>
+		<Record type="HKCategoryTypeIdentifierSleepAnalysis" value="HKCategoryValueSleepAnalysisAwake" startDate="2024-03-10T20:00:00-05:00" endDate="2024-03-10T20:15:00-05:00"/>
+	</HealthData>`
+	records, err := ParseAppleHealthXML(strings.NewReader(input))
+	if err != nil || len(records) != 2 {
+		t.Fatalf("sleep records = %+v, err = %v, want two sessions", records, err)
+	}
+	if nap, night := records[0], records[1]; !nap.IsNap || nap.DurationMinutes != 30 || night.IsNap || night.DurationMinutes != 480 {
+		t.Errorf("want a 30-minute nap and 480-minute night, got %+v", records)
+	}
+}
+
 func createAppleHealthZip(t *testing.T, xmlContent string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "apple_health_export.zip")
