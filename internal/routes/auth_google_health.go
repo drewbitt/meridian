@@ -3,7 +3,6 @@ package routes
 import (
 	"context"
 	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -48,12 +47,8 @@ func registerGoogleHealthAuthRoutes(se *core.ServeEvent, app core.App) {
 			return re.Redirect(http.StatusSeeOther, "/settings?health_error=not_configured")
 		}
 
-		nonce, err := generateNonce()
-		if err != nil {
-			return re.InternalServerError("Failed to generate nonce", err)
-		}
 		verifier := oauth2.GenerateVerifier()
-		state := signState(app, userID, nonce, verifier)
+		state := newGoogleHealthState(userID, verifier)
 		authURL := cfg.AuthCodeURL(
 			state,
 			oauth2.AccessTypeOffline,
@@ -69,7 +64,7 @@ func registerGoogleHealthAuthRoutes(se *core.ServeEvent, app core.App) {
 		if state == "" {
 			return re.BadRequestError("Missing state", nil)
 		}
-		userID, verifier, err := verifyState(app, state)
+		userID, verifier, err := consumeGoogleHealthState(state)
 		if err != nil {
 			return re.BadRequestError("Invalid state", err)
 		}
@@ -86,7 +81,7 @@ func registerGoogleHealthAuthRoutes(se *core.ServeEvent, app core.App) {
 		if cfg == nil {
 			return re.Redirect(http.StatusSeeOther, "/settings?health_error=not_configured")
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(re.Request.Context(), 15*time.Second)
 		defer cancel()
 		token, err := cfg.Exchange(ctx, code, oauth2.VerifierOption(verifier))
 		if err != nil {
@@ -141,14 +136,12 @@ func registerGoogleHealthAuthRoutes(se *core.ServeEvent, app core.App) {
 				)
 				return
 			}
-			end := time.Now()
-			start := end.AddDate(0, 0, -30)
-			if err := services.SyncGoogleHealthUser(app, current, start, end); err != nil &&
+			if err := services.SyncGoogleHealthUser(context.Background(), app, current, 30); err != nil &&
 				!errors.Is(err, ingest.ErrSleepPending) {
 				slog.Error("google health backfill failed", "user_id", uid, "error", err)
 				return
 			}
-			if _, err := services.RefreshScheduleIfNeeded(app, uid); err != nil {
+			if err := services.RefreshSchedule(app, uid); err != nil {
 				slog.Error("google health backfill schedule refresh failed", "user_id", uid, "error", err)
 			}
 			if err := services.RunMorningJob(app, uid); err != nil {
@@ -178,7 +171,7 @@ func registerGoogleHealthAuthRoutes(se *core.ServeEvent, app core.App) {
 			token = settings.GetString("google_health_access_token")
 		}
 		if token != "" {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			ctx, cancel := context.WithTimeout(re.Request.Context(), 10*time.Second)
 			defer cancel()
 			if err := revokeGoogleToken(ctx, token); err != nil {
 				slog.Warn("google health token revocation failed", "user_id", userID, "error", err)
@@ -209,9 +202,7 @@ func registerGoogleHealthAuthRoutes(se *core.ServeEvent, app core.App) {
 			return re.Redirect(http.StatusSeeOther, "/settings?health_error=not_configured")
 		}
 
-		end := time.Now()
-		start := end.AddDate(0, 0, -1)
-		if err := services.SyncGoogleHealthUser(app, settings, start, end); err != nil {
+		if err := services.SyncGoogleHealthUser(re.Request.Context(), app, settings, 1); err != nil {
 			if errors.Is(err, ingest.ErrSleepPending) {
 				return re.Redirect(http.StatusSeeOther, "/settings?health=pending")
 			}
@@ -237,19 +228,12 @@ func googleHealthConfigForUser(app core.App, userID string) *oauth2.Config {
 	return services.GoogleHealthConfigFromSettings(app, settings)
 }
 
-func generateNonce() (string, error) {
-	value := make([]byte, 16)
-	if _, err := rand.Read(value); err != nil {
-		return "", fmt.Errorf("generate nonce: %w", err)
-	}
-	return hex.EncodeToString(value), nil
-}
-
 const stateMaxAge = 10 * time.Minute
 
-// signState keeps the PKCE verifier server-side and returns only a random
+// newGoogleHealthState keeps the PKCE verifier server-side and returns a random
 // one-time state value to the browser and Google.
-func signState(_ core.App, userID, nonce, verifier string) string {
+func newGoogleHealthState(userID, verifier string) string {
+	nonce := rand.Text()
 	now := time.Now()
 	googleHealthOAuthStates.Lock()
 	defer googleHealthOAuthStates.Unlock()
@@ -266,7 +250,7 @@ func signState(_ core.App, userID, nonce, verifier string) string {
 	return nonce
 }
 
-func verifyState(_ core.App, state string) (userID, verifier string, err error) {
+func consumeGoogleHealthState(state string) (userID, verifier string, err error) {
 	googleHealthOAuthStates.Lock()
 	pending, ok := googleHealthOAuthStates.values[state]
 	delete(googleHealthOAuthStates.values, state)

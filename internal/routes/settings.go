@@ -181,11 +181,11 @@ func registerSettingsRoutes(se *core.ServeEvent, app core.App) {
 		}
 		defer file.Close()
 
-		imported, _, err := importAndUpsert(app, userID, file, header.Filename, source)
+		imported, err := importAndUpsert(app, userID, file, header.Filename, source)
 		if err != nil {
 			return re.Redirect(http.StatusSeeOther, "/settings?import_error=Import+failed")
 		}
-		if _, err := services.RefreshScheduleIfNeeded(app, userID); err != nil {
+		if err := services.RefreshSchedule(app, userID); err != nil {
 			return re.Redirect(http.StatusSeeOther, "/settings?import_error=Imported+records+but+failed+to+refresh+schedule")
 		}
 
