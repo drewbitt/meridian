@@ -2,6 +2,7 @@ package services
 
 import (
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -79,32 +80,50 @@ func TestUpsertSleepRecord_IsIdempotentAndPreservesDistinctImports(t *testing.T)
 	nap1 := ingest.SleepRecord{
 		Date: day, SleepStart: day.Add(13 * time.Hour),
 		SleepEnd: day.Add(13*time.Hour + 30*time.Minute), DurationMinutes: 30,
-		Source: ingest.SourceHealthConnect, IsNap: true,
+		IsNap: true, NapExplicit: true,
 	}
 	nap2 := nap1
 	nap2.SleepStart = day.Add(15 * time.Hour)
 	nap2.SleepEnd = day.Add(15*time.Hour + 20*time.Minute)
 	nap2.DurationMinutes = 20
-	for _, rec := range []ingest.SleepRecord{nap1, nap1, nap2} {
-		if _, err := UpsertSleepRecord(app, user.Id, rec); err != nil {
-			t.Fatal(err)
+	for _, source := range []string{ingest.SourceManual, ingest.SourceHealthConnect} {
+		for _, rec := range []ingest.SleepRecord{nap1, nap1, nap2} {
+			rec.Source = source
+			if _, err := UpsertSleepRecord(app, user.Id, rec); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 
+	// Startup cleanup uses the same identity when records share an exact start.
+	napAtSameStart := nap1
+	napAtSameStart.Source = ingest.SourceManual
+	napAtSameStart.SleepStart, napAtSameStart.SleepEnd = manual.SleepStart, manual.SleepStart.Add(30*time.Minute)
+	if _, err := UpsertSleepRecord(app, user.Id, napAtSameStart); err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.EnsureCollections(app); err != nil {
+		t.Fatal(err)
+	}
 	count, err := app.CountRecords("sleep_records")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if count != 3 {
-		t.Errorf("sleep rows: got %d, want 3 (one manual night and two distinct imports)", count)
+	if count != 6 {
+		t.Errorf("sleep rows: got %d, want 6 (one manual night, three manual naps and two imported naps)", count)
 	}
 }
 
-func TestRunMorningJob_ExistingScheduleDoesNotSuppressNotification(t *testing.T) {
+func TestScheduleNotifications_SendOnceAcrossRefreshes(t *testing.T) {
 	var titles []string
+	var titlesMu sync.Mutex
 	previousClient := httpClient
 	httpClient = &http.Client{Transport: notificationRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		titlesMu.Lock()
 		titles = append(titles, r.Header.Get("Title"))
+		titlesMu.Unlock()
+		// Keep the send in flight long enough to overlap another job.
+		time.Sleep(200 * time.Millisecond)
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     make(http.Header),
@@ -137,12 +156,19 @@ func TestRunMorningJob_ExistingScheduleDoesNotSuppressNotification(t *testing.T)
 	settings.Set("notifications_enabled", true)
 	settings.Set("ntfy_server", "https://ntfy.invalid")
 	settings.Set("ntfy_topic", "test-topic")
-	settings.Set("timezone", "UTC")
+	now := time.Now().UTC()
+	if now.Hour() == 0 {
+		loc, err := time.LoadLocation("Europe/Paris")
+		if err != nil {
+			t.Fatal(err)
+		}
+		now = now.In(loc)
+	}
+	settings.Set("timezone", now.Location().String())
 	if err := app.Save(settings); err != nil {
 		t.Fatal(err)
 	}
 
-	now := time.Now().UTC()
 	wake := now.Add(-30 * time.Minute)
 	if _, err := UpsertSleepRecord(app, user.Id, ingest.SleepRecord{
 		Date:            ingest.SleepNightDate(wake.Add(-8 * time.Hour)),
@@ -161,28 +187,40 @@ func TestRunMorningJob_ExistingScheduleDoesNotSuppressNotification(t *testing.T)
 	}
 	existing := core.NewRecord(scheduleCollection)
 	existing.Set("user", user.Id)
-	existing.Set("date", PocketBaseDate(time.Now().UTC()))
-	existing.Set("wake_time", time.Now().UTC())
+	existing.Set("date", PocketBaseDate(now))
+	existing.Set("wake_time", now)
 	existing.Set("schedule_json", []any{})
 	if err := app.Save(existing); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := RunMorningJob(app, user.Id); err != nil {
-		t.Fatalf("first morning job: %v", err)
+	var jobs sync.WaitGroup
+	for range 4 {
+		jobs.Go(func() {
+			if err := RunMorningJob(app, user.Id); err != nil {
+				t.Errorf("morning job: %v", err)
+			}
+		})
 	}
-	if err := RunMorningJob(app, user.Id); err != nil {
-		t.Fatalf("second morning job: %v", err)
+	jobs.Wait()
+	if len(titles) != 1 || titles[0] != "Good morning!" {
+		t.Fatalf("morning notifications = %v, want one greeting", titles)
 	}
 
-	greetings := 0
-	for _, title := range titles {
-		if title == "Good morning!" {
-			greetings++
+	napStart := now.Add(-20 * time.Minute)
+	if _, err := UpsertSleepRecord(app, user.Id, ingest.SleepRecord{
+		Date: ingest.SleepNightDate(napStart), SleepStart: napStart, SleepEnd: now.Add(-time.Minute),
+		DurationMinutes: 19, Source: ingest.SourceManual, IsNap: true, NapExplicit: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := RefreshSchedule(app, user.Id); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if greetings != 1 {
-		t.Errorf("good-morning notifications: got %d, want exactly 1 (all titles: %v)", greetings, titles)
+	if len(titles) != 2 || titles[1] != "Nap Detected" {
+		t.Errorf("notifications = %v, want one greeting and one nap alert", titles)
 	}
 	count, err := app.CountRecords("energy_schedules")
 	if err != nil {

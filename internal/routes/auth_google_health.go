@@ -144,9 +144,6 @@ func registerGoogleHealthAuthRoutes(se *core.ServeEvent, app core.App) {
 			if err := services.RefreshSchedule(app, uid); err != nil {
 				slog.Error("google health backfill schedule refresh failed", "user_id", uid, "error", err)
 			}
-			if err := services.RunMorningJob(app, uid); err != nil {
-				slog.Error("google health backfill summary reconciliation failed", "user_id", uid, "error", err)
-			}
 		}(userID)
 
 		return re.Redirect(http.StatusSeeOther, "/settings?health=connected")
@@ -202,15 +199,17 @@ func registerGoogleHealthAuthRoutes(se *core.ServeEvent, app core.App) {
 			return re.Redirect(http.StatusSeeOther, "/settings?health_error=not_configured")
 		}
 
-		if err := services.SyncGoogleHealthUser(re.Request.Context(), app, settings, 1); err != nil {
-			if errors.Is(err, ingest.ErrSleepPending) {
-				return re.Redirect(http.StatusSeeOther, "/settings?health=pending")
-			}
-			slog.Error("manual google health sync failed", "user_id", userID, "error", err)
+		syncErr := services.SyncGoogleHealthUser(re.Request.Context(), app, settings, 1)
+		pending := errors.Is(syncErr, ingest.ErrSleepPending)
+		if syncErr != nil && !pending {
+			slog.Error("manual google health sync failed", "user_id", userID, "error", syncErr)
 			return re.Redirect(http.StatusSeeOther, "/settings?health_error=sync_failed")
 		}
-		if err := services.RunMorningJob(app, userID); err != nil {
+		if err := services.RefreshSchedule(app, userID); err != nil {
 			slog.Error("schedule update after manual sync failed", "user_id", userID, "error", err)
+		}
+		if pending {
+			return re.Redirect(http.StatusSeeOther, "/settings?health=pending")
 		}
 		return re.Redirect(http.StatusSeeOther, "/settings?health=synced")
 	})

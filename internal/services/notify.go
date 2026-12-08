@@ -31,7 +31,6 @@ type Notification struct {
 	Title       string
 	Message     string
 	Priority    int
-	At          time.Time // scheduled delivery time (zero = immediate)
 	Tags        []string
 	Click       string
 	Actions     []Action
@@ -44,7 +43,7 @@ func SendNotification(n Notification) error {
 	}
 	url := strings.TrimRight(n.Server, "/") + "/" + n.Topic
 
-	req, err := http.NewRequest("POST", url, strings.NewReader(n.Message))
+	req, err := http.NewRequest(http.MethodPost, url, strings.NewReader(n.Message))
 	if err != nil {
 		return fmt.Errorf("create ntfy request: %w", err)
 	}
@@ -52,12 +51,6 @@ func SendNotification(n Notification) error {
 	req.Header.Set("Title", n.Title)
 	req.Header.Set("Priority", strconv.Itoa(n.Priority))
 
-	if !n.At.IsZero() {
-		if n.At.Before(time.Now()) {
-			return nil // past, skip silently
-		}
-		req.Header.Set("At", strconv.FormatInt(n.At.Unix(), 10))
-	}
 	if len(n.Tags) > 0 {
 		req.Header.Set("Tags", strings.Join(n.Tags, ","))
 	}

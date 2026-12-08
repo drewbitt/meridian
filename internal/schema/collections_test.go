@@ -8,6 +8,32 @@ import (
 	"github.com/pocketbase/pocketbase/tests"
 )
 
+func TestEnsureCollectionsRestrictsNativeUserCreation(t *testing.T) {
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { app.Cleanup() })
+	users, err := app.FindCollectionByNameOrId("users")
+	if err != nil {
+		t.Fatal(err)
+	}
+	users.CreateRule = new("")
+	if err := app.Save(users); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureCollections(app); err != nil {
+		t.Fatal(err)
+	}
+	users, err = app.FindCollectionByNameOrId("users")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if users.CreateRule != nil {
+		t.Errorf("users.CreateRule = %q, want superuser-only", *users.CreateRule)
+	}
+}
+
 func TestEnsureCollectionsDeduplicatesBrokenDateUpserts(t *testing.T) {
 	app, err := tests.NewTestApp()
 	if err != nil {

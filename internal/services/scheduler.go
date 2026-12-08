@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/drewbitt/meridian/internal/engine"
@@ -16,39 +17,63 @@ import (
 
 // RunMorningJob refreshes the energy schedule and sends the daily summary when ready.
 func RunMorningJob(app core.App, userID string) error {
+	return refreshSchedule(app, userID, false)
+}
+
+// RefreshSchedule reconciles the forecast and notifications after new sleep data arrives.
+func RefreshSchedule(app core.App, userID string) error {
+	return refreshSchedule(app, userID, true)
+}
+
+// Lock the per-user read, send and save sequence without holding a database
+// transaction open while the notification provider responds.
+func lockSchedule(app core.App, userID string) func() {
+	mu := app.Store().GetOrSet("meridian.schedule."+userID, func() any { return &sync.Mutex{} }).(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+func refreshSchedule(app core.App, userID string, checkNap bool) error {
+	defer lockSchedule(app, userID)()
+
 	records, settings, now, err := loadUserRecords(app, userID)
 	if err != nil {
 		return err
 	}
-	if settings == nil {
+	if settings == nil && !checkNap {
 		return nil
 	}
-	loc := now.Location()
-	engineRecords, periods := ConvertSleepRecords(records, loc)
+	engineRecords, periods := ConvertSleepRecords(records, now.Location())
 	schedule, debt := computeSchedule(engineRecords, periods, settings, now)
 
 	schedRec, err := storeSchedule(app, userID, schedule, now)
 	if err != nil {
 		return fmt.Errorf("store schedule: %w", err)
 	}
-	if !settings.GetBool("notifications_enabled") || settings.GetString("ntfy_topic") == "" {
-		return nil
-	}
-
-	summaryTitle, summaryReady := scheduleSummaryNotification(schedule, now, loc)
-	if !summaryReady {
-		// Keep the schedule/data-status cache current, but do not consume the
-		// daily summary key before today's completed main sleep is available.
+	if !notificationsEnabled(settings) {
 		return nil
 	}
 
 	sent := loadSentKeys(schedRec)
-	if sent["morning_summary"] {
-		return nil
+	previousCount := len(sent)
+	if checkNap {
+		for _, p := range slices.Backward(periods) {
+			if p.IsNap && now.After(p.End) && now.Sub(p.End) < 5*time.Minute {
+				key := "nap_" + p.End.UTC().Format(time.RFC3339Nano)
+				sendOnce(sent, userID, key, buildNotif(settings, "Nap Detected",
+					"Nap logged. Today's curve was updated; brief sleep inertia can follow a nap, so compare the forecast with how you feel.",
+					2, "bed", "battery"))
+				break
+			}
+		}
 	}
+	if title, ready := scheduleSummaryNotification(schedule, now, now.Location()); ready && !sent["morning_summary"] {
+		sendOnce(sent, userID, "morning_summary", morningSummary(settings, title, schedule, debt, now.Location()))
+	}
+	return saveSentKeys(app, schedRec, sent, previousCount)
+}
 
-	siteURL := settings.GetString("site_url")
-
+func morningSummary(settings *core.Record, title string, schedule engine.Schedule, debt engine.SleepDebt, loc *time.Location) Notification {
 	morningMsg := fmt.Sprintf("Sleep debt: %.1fh (%s).", debt.Hours, debt.Category)
 	if debt.IsLowerBound {
 		morningMsg = fmt.Sprintf("Observed sleep debt lower bound: %.1fh from %d night(s).", debt.Hours, debt.ObservedNights)
@@ -64,21 +89,7 @@ func RunMorningJob(app core.App, userID string) error {
 	if debt.IsEstimate {
 		morningMsg += fmt.Sprintf(" %d of 14 sleep days were estimated from stable recent sleep.", debt.EstimatedNights)
 	}
-	if err := SendNotification(buildNotif(settings, siteURL,
-		summaryTitle,
-		morningMsg,
-		3,
-		time.Time{},
-		[]string{"sunny", "battery"},
-	)); err != nil {
-		slog.Error("failed morning notification", "user_id", userID, "error", err)
-		return nil
-	}
-	sent["morning_summary"] = true
-	if err := saveSentKeys(app, schedRec, sent); err != nil {
-		return fmt.Errorf("save morning notification state: %w", err)
-	}
-	return nil
+	return buildNotif(settings, title, morningMsg, 3, "sunny", "battery")
 }
 
 func scheduleSummaryNotification(schedule engine.Schedule, now time.Time, loc *time.Location) (string, bool) {
@@ -136,7 +147,8 @@ func storeSchedule(app core.App, userID string, schedule engine.Schedule, now ti
 }
 
 // buildNotif constructs a Notification from settings fields.
-func buildNotif(settings *core.Record, siteURL, title, message string, priority int, at time.Time, tags []string) Notification {
+func buildNotif(settings *core.Record, title, message string, priority int, tags ...string) Notification {
+	siteURL := settings.GetString("site_url")
 	return Notification{
 		Server:      settings.GetString("ntfy_server"),
 		Topic:       settings.GetString("ntfy_topic"),
@@ -144,7 +156,6 @@ func buildNotif(settings *core.Record, siteURL, title, message string, priority 
 		Title:       title,
 		Message:     message,
 		Priority:    priority,
-		At:          at,
 		Tags:        tags,
 		Click:       dashboardURL(siteURL),
 		Actions:     dashboardAction(siteURL),
@@ -156,12 +167,14 @@ func buildNotif(settings *core.Record, siteURL, title, message string, priority 
 // field on the energy_schedules record for deduplication, so it is safe to call
 // every few minutes.
 func DispatchUpcomingNotifications(app core.App, userID string, horizon time.Duration) error {
+	defer lockSchedule(app, userID)()
+
 	settings, err := app.FindFirstRecordByFilter("settings", "user = {:user}", map[string]any{"user": userID})
-	if err != nil {
-		return nil // no settings → nothing to send
-	}
-	if !settings.GetBool("notifications_enabled") || settings.GetString("ntfy_topic") == "" {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil
+	}
+	if err != nil || !notificationsEnabled(settings) {
+		return err
 	}
 
 	loc := LocationFromSettings(settings)
@@ -170,8 +183,11 @@ func DispatchUpcomingNotifications(app core.App, userID string, horizon time.Dur
 		"user = {:user} && date = {:date}",
 		map[string]any{"user": userID, "date": PocketBaseDate(now)},
 	)
-	if err != nil || schedRec == nil {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil // no schedule computed yet today
+	}
+	if err != nil {
+		return err
 	}
 
 	schedule, err := DecodeCachedSchedule(schedRec, settings, now)
@@ -181,15 +197,15 @@ func DispatchUpcomingNotifications(app core.App, userID string, horizon time.Dur
 	if schedule.MorningWake.IsZero() {
 		return nil
 	}
-	siteURL := settings.GetString("site_url")
 	windowEnd := now.Add(horizon)
-
-	type candidate struct {
-		key   string
-		notif Notification
-		at    time.Time
+	sent := loadSentKeys(schedRec)
+	previousCount := len(sent)
+	sendDue := func(key string, at time.Time, notification Notification) {
+		if !at.Before(now) && at.Before(windowEnd) {
+			sendOnce(sent, userID, key, notification)
+		}
 	}
-	var candidates []candidate
+	habits, _ := GetUserHabits(app, userID)
 
 	// Only turn model-derived estimates into proactive alerts when recent sleep
 	// supports at least a moderate-confidence personalized schedule.
@@ -197,45 +213,34 @@ func DispatchUpcomingNotifications(app core.App, userID string, horizon time.Dur
 
 	// Caffeine cutoff: 30 min before cutoff time.
 	if reliableTiming && !schedule.CaffeineCutoff.IsZero() {
-		candidates = append(candidates, candidate{
-			key: "caffeine_cutoff",
-			at:  schedule.CaffeineCutoff.Add(-30 * time.Minute),
-			notif: buildNotif(settings, siteURL,
+		sendDue("caffeine_cutoff", schedule.CaffeineCutoff.Add(-30*time.Minute),
+			buildNotif(settings,
 				"Caffeine Cutoff Soon",
 				fmt.Sprintf("Conservative caffeine cutoff at %s (about 10 hours before target sleep)", schedule.CaffeineCutoff.In(loc).Format("3:04pm")),
-				3, time.Time{}, []string{"coffee", "warning"},
-			),
-		})
+				3, "coffee", "warning",
+			))
 	}
 
 	// Estimated wind-down: 30 min before the planning window starts.
 	if reliableTiming && !schedule.MelatoninWindow.IsZero() {
-		candidates = append(candidates, candidate{
-			key: "melatonin_window",
-			at:  schedule.MelatoninWindow.Add(-30 * time.Minute),
-			notif: buildNotif(settings, siteURL,
+		sendDue("melatonin_window", schedule.MelatoninWindow.Add(-30*time.Minute),
+			buildNotif(settings,
 				"Wind-Down in 30 Minutes",
 				"Your estimated wind-down starts in 30 minutes. This is a planning cue, not a melatonin measurement.",
-				4, time.Time{}, []string{"crescent_moon", "zzz"},
-			),
-		})
+				4, "crescent_moon", "zzz",
+			))
 	}
 
 	// Optimal nap window.
 	if reliableTiming && !schedule.OptimalNapStart.IsZero() {
-		candidates = append(candidates, candidate{
-			key: "nap_window",
-			at:  schedule.OptimalNapStart,
-			notif: buildNotif(settings, siteURL,
+		sendDue("nap_window", schedule.OptimalNapStart,
+			buildNotif(settings,
 				"Optional Short-Nap Window",
 				fmt.Sprintf("A clear modeled dip runs until %s. Nap only if it fits your sleep plan.", schedule.OptimalNapEnd.In(loc).Format("3:04pm")),
-				2, time.Time{}, []string{"bed", "battery"},
-			),
-		})
+				2, "bed", "battery",
+			))
 	}
 
-	// Add habit notifications.
-	habits, _ := GetUserHabits(app, userID)
 	for _, h := range habits {
 		if !h.Notify {
 			continue
@@ -243,64 +248,25 @@ func DispatchUpcomingNotifications(app core.App, userID string, horizon time.Dur
 		if isModelDerivedAnchor(h.Anchor) && !reliableTiming {
 			continue
 		}
-		habitTime := ResolveHabitTime(h, schedule, loc)
-		if habitTime.IsZero() {
-			continue
-		}
-		candidates = append(candidates, candidate{
-			key: "habit_" + h.ID,
-			at:  habitTime,
-			notif: buildNotif(settings, siteURL,
-				h.Name,
-				fmt.Sprintf("Time for: %s", h.Name),
-				2, time.Time{}, []string{"bell"},
-			),
-		})
+		sendDue("habit_"+h.ID, ResolveHabitTime(h, schedule, loc),
+			buildNotif(settings, h.Name, "Time for: "+h.Name, 2, "bell"))
 	}
-
-	// Load already-sent keys for dedup.
-	sent := loadSentKeys(schedRec)
-	previousCount := len(sent)
-
-	for _, c := range candidates {
-		if sent[c.key] {
-			continue
-		}
-		// Send if event falls within [now, now+horizon).
-		if c.at.Before(now) || !c.at.Before(windowEnd) {
-			continue
-		}
-		if err := SendNotification(c.notif); err != nil {
-			slog.Error("failed dispatching notification", "key", c.key, "error", err)
-			continue
-		}
-		sent[c.key] = true
-	}
-
-	if len(sent) > previousCount {
-		if err := saveSentKeys(app, schedRec, sent); err != nil {
-			return fmt.Errorf("save notification state: %w", err)
-		}
-	}
-
-	return nil
+	return saveSentKeys(app, schedRec, sent, previousCount)
 }
 
-func sendPostNapNotification(settings *core.Record, userID string) {
-	if settings == nil || !settings.GetBool("notifications_enabled") || settings.GetString("ntfy_topic") == "" {
+func notificationsEnabled(settings *core.Record) bool {
+	return settings != nil && settings.GetBool("notifications_enabled") && settings.GetString("ntfy_topic") != ""
+}
+
+func sendOnce(sent map[string]bool, userID, key string, notification Notification) {
+	if sent[key] {
 		return
 	}
-
-	siteURL := settings.GetString("site_url")
-
-	msg := "Nap logged. Today's curve was updated; brief sleep inertia can follow a nap, so compare the forecast with how you feel."
-	if err := SendNotification(buildNotif(settings, siteURL,
-		"Nap Detected",
-		msg,
-		2, time.Time{}, []string{"bed", "battery"},
-	)); err != nil {
-		slog.Error("failed post-nap notification", "user_id", userID, "error", err)
+	if err := SendNotification(notification); err != nil {
+		slog.Error("failed to send notification", "user_id", userID, "key", key, "error", err)
+		return
 	}
+	sent[key] = true
 }
 
 func reliableModelTiming(confidence engine.ForecastConfidence) bool {
@@ -328,9 +294,15 @@ func loadSentKeys(schedRec *core.Record) map[string]bool {
 	return sent
 }
 
-func saveSentKeys(app core.App, schedRec *core.Record, sent map[string]bool) error {
+func saveSentKeys(app core.App, schedRec *core.Record, sent map[string]bool, previousCount int) error {
+	if len(sent) == previousCount {
+		return nil
+	}
 	schedRec.Set("notifications_sent", slices.Sorted(maps.Keys(sent)))
-	return app.Save(schedRec)
+	if err := app.Save(schedRec); err != nil {
+		return fmt.Errorf("save notification state: %w", err)
+	}
+	return nil
 }
 
 func dashboardURL(siteURL string) string {

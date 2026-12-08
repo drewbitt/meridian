@@ -66,26 +66,25 @@ func registerSleepRoutes(se *core.ServeEvent, app core.App) {
 
 		sleepDate := ingest.SleepNightDate(sleepStart)
 
-		// Use upsert to prevent duplicate records for the same night + source.
 		rec := ingest.SleepRecord{
 			Date:            sleepDate,
 			SleepStart:      sleepStart,
 			SleepEnd:        sleepEnd,
 			DurationMinutes: duration,
-			Source:          "manual",
+			Source:          ingest.SourceManual,
 			IsNap:           data.IsNap,
 			NapExplicit:     true,
 		}
-		if _, err := services.UpsertSleepRecord(app, userID, rec); err != nil {
+		if err := app.RunInTransaction(func(txApp core.App) error {
+			_, err := services.UpsertSleepRecord(txApp, userID, rec)
+			return err
+		}); err != nil {
 			return re.InternalServerError("Failed to save", err)
 		}
 
 		// Recompute schedule with the new sleep data.
 		if err := services.RefreshSchedule(app, userID); err != nil {
 			slog.Error("failed to refresh schedule after manual entry", "user_id", userID, "error", err)
-		}
-		if err := services.RunMorningJob(app, userID); err != nil {
-			slog.Error("failed to reconcile daily summary after manual entry", "user_id", userID, "error", err)
 		}
 
 		return re.Redirect(http.StatusSeeOther, "/")

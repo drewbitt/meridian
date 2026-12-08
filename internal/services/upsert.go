@@ -9,16 +9,18 @@ import (
 )
 
 // UpsertSleepRecord finds or creates a sleep record, then updates all fields
-// from the ingest record. Manual entries replace the same source/night;
-// imported records use their start time as an event identity so a nap cannot
-// overwrite the main sleep from the same source and day.
+// from the ingest record. Manual main sleep is keyed by night. Manual naps
+// and imported sessions are keyed by start time.
 func UpsertSleepRecord(app core.App, userID string, rec ingest.SleepRecord) (*core.Record, error) {
 	dateStr := PocketBaseDate(rec.Date)
-	filter := "user = {:user} && date = {:date} && source = {:source}"
-	params := map[string]any{"user": userID, "date": dateStr, "source": rec.Source}
-	if rec.Source != ingest.SourceManual {
-		filter = "user = {:user} && source = {:source} && sleep_start = {:start}"
-		params = map[string]any{"user": userID, "source": rec.Source, "start": PocketBaseDateTime(rec.SleepStart)}
+	filter := "user = {:user} && source = {:source} && sleep_start = {:start}"
+	params := map[string]any{"user": userID, "source": rec.Source, "start": PocketBaseDateTime(rec.SleepStart)}
+	switch {
+	case rec.Source == ingest.SourceManual && !rec.IsNap:
+		filter = "user = {:user} && source = {:source} && date = {:date} && is_nap = false"
+		params["date"] = dateStr
+	case rec.Source == ingest.SourceManual:
+		filter += " && is_nap = true"
 	}
 	record, err := app.FindFirstRecordByFilter("sleep_records", filter, params)
 	if errors.Is(err, sql.ErrNoRows) && rec.Source == ingest.SourceGoogleHealth {
