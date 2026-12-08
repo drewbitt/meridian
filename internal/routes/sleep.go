@@ -1,8 +1,11 @@
 package routes
 
 import (
+	"database/sql"
+	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/drewbitt/meridian/internal/ingest"
@@ -12,13 +15,32 @@ import (
 )
 
 func registerSleepRoutes(se *core.ServeEvent, app core.App) {
-	// Manual sleep entry form.
+	// Manual sleep entry and recent records.
 	se.Router.GET("/sleep", func(re *core.RequestEvent) error {
-		if _, err := authedUserID(re); err != nil {
+		userID, err := authedUserID(re)
+		if err != nil {
 			return re.Redirect(http.StatusTemporaryRedirect, "/login?redirect=/sleep")
 		}
 
-		return render(re, templates.SleepEntry())
+		records, err := app.FindRecordsByFilter("sleep_records", "user = {:user}", "-sleep_start", 30, 0,
+			map[string]any{"user": userID})
+		if err != nil {
+			return re.InternalServerError("Could not load sleep history", err)
+		}
+		loc := resolveUserLocation(app, re)
+		history := make([]templates.SleepHistoryEntry, 0, len(records))
+		for _, record := range records {
+			history = append(history, templates.SleepHistoryEntry{
+				ID:       record.Id,
+				Start:    record.GetDateTime("sleep_start").Time().In(loc),
+				End:      record.GetDateTime("sleep_end").Time().In(loc),
+				Source:   sleepSourceName(record.GetString("source")),
+				Minutes:  record.GetInt("duration_minutes"),
+				IsNap:    record.GetBool("is_nap"),
+				Excluded: record.GetBool("exclude_from_forecast"),
+			})
+		}
+		return render(re, templates.SleepEntry(history))
 	})
 
 	// Submit manual sleep entry.
@@ -89,4 +111,56 @@ func registerSleepRoutes(se *core.ServeEvent, app core.App) {
 
 		return re.Redirect(http.StatusSeeOther, "/")
 	})
+
+	se.Router.POST("/sleep/{id}/forecast", func(re *core.RequestEvent) error {
+		userID, err := authedUserID(re)
+		if err != nil {
+			return re.Redirect(http.StatusTemporaryRedirect, "/login?redirect=/sleep")
+		}
+		if err := new(http.CrossOriginProtection).Check(re.Request); err != nil {
+			return re.ForbiddenError("Cross-origin request denied", err)
+		}
+		excluded, err := strconv.ParseBool(re.Request.PostFormValue("excluded"))
+		if err != nil {
+			return re.BadRequestError("Invalid forecast preference", err)
+		}
+		err = app.RunInTransaction(func(txApp core.App) error {
+			record, err := txApp.FindFirstRecordByFilter("sleep_records", "id = {:id} && user = {:user}",
+				map[string]any{"id": re.Request.PathValue("id"), "user": userID})
+			if err != nil {
+				return err
+			}
+			record.Set("exclude_from_forecast", excluded)
+			return txApp.Save(record)
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return re.NotFoundError("Sleep record not found", err)
+		}
+		if err != nil {
+			return re.InternalServerError("Could not save forecast preference", err)
+		}
+		if err := services.RefreshForecast(app, userID); err != nil {
+			return re.InternalServerError("Saved sleep preference but could not refresh the forecast", err)
+		}
+		return re.Redirect(http.StatusSeeOther, "/sleep#recent-sleep")
+	})
+}
+
+func sleepSourceName(source string) string {
+	switch source {
+	case ingest.SourceManual:
+		return "Manual"
+	case ingest.SourceAppleHealth:
+		return "Apple Health"
+	case ingest.SourceGoogleHealth:
+		return "Google Health"
+	case ingest.SourceHealthConnect:
+		return "Health Connect"
+	case ingest.SourceGadgetbridge:
+		return "Gadgetbridge"
+	case "fitbit":
+		return "Fitbit"
+	default:
+		return source
+	}
 }

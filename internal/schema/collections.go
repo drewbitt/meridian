@@ -64,6 +64,7 @@ func ensureSleepRecords(app core.App) error {
 		&core.NumberField{Name: "awake_minutes"},
 		&core.BoolField{Name: "is_nap"},
 		&core.BoolField{Name: "nap_explicit"},
+		&core.BoolField{Name: "exclude_from_forecast"},
 	)
 	return app.Save(c)
 }

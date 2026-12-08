@@ -15,14 +15,27 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 )
 
+type scheduleUpdate int
+
+const (
+	morningJob scheduleUpdate = iota
+	newSleepData
+	sleepCorrection
+)
+
 // RunMorningJob refreshes the energy schedule and sends the daily summary when ready.
 func RunMorningJob(app core.App, userID string) error {
-	return refreshSchedule(app, userID, false)
+	return refreshSchedule(app, userID, morningJob)
 }
 
 // RefreshSchedule reconciles the forecast and notifications after new sleep data arrives.
 func RefreshSchedule(app core.App, userID string) error {
-	return refreshSchedule(app, userID, true)
+	return refreshSchedule(app, userID, newSleepData)
+}
+
+// RefreshForecast updates the schedule after a user correction without sending alerts.
+func RefreshForecast(app core.App, userID string) error {
+	return refreshSchedule(app, userID, sleepCorrection)
 }
 
 // Lock the per-user read, send and save sequence without holding a database
@@ -33,14 +46,14 @@ func lockSchedule(app core.App, userID string) func() {
 	return mu.Unlock
 }
 
-func refreshSchedule(app core.App, userID string, checkNap bool) error {
+func refreshSchedule(app core.App, userID string, update scheduleUpdate) error {
 	defer lockSchedule(app, userID)()
 
 	records, settings, now, err := loadUserRecords(app, userID)
 	if err != nil {
 		return err
 	}
-	if settings == nil && !checkNap {
+	if settings == nil && update == morningJob {
 		return nil
 	}
 	engineRecords, periods := ConvertSleepRecords(records, now.Location())
@@ -50,13 +63,13 @@ func refreshSchedule(app core.App, userID string, checkNap bool) error {
 	if err != nil {
 		return fmt.Errorf("store schedule: %w", err)
 	}
-	if !notificationsEnabled(settings) {
+	if update == sleepCorrection || !notificationsEnabled(settings) {
 		return nil
 	}
 
 	sent := loadSentKeys(schedRec)
 	previousCount := len(sent)
-	if checkNap {
+	if update == newSleepData {
 		for _, p := range slices.Backward(periods) {
 			if p.IsNap && now.After(p.End) && now.Sub(p.End) < 5*time.Minute {
 				key := "nap_" + p.End.UTC().Format(time.RFC3339Nano)

@@ -23,7 +23,7 @@ func loadUserRecords(app core.App, userID string) (records []*core.Record, setti
 	now = time.Now().In(LocationFromSettings(settings))
 	records, err = app.FindRecordsByFilter(
 		"sleep_records",
-		"user = {:user} && date >= {:since}",
+		"user = {:user} && date >= {:since} && exclude_from_forecast = false",
 		"-date", 0, 0,
 		map[string]any{"user": userID, "since": PocketBaseDate(now.AddDate(0, 0, -14))},
 	)
