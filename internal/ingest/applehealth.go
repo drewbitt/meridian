@@ -14,12 +14,9 @@ import (
 
 var errParseAHTime = errors.New("cannot parse Apple Health time")
 
-// appleHealthRecord represents a single <Record> element in the Apple Health export.
-type appleHealthRecord struct {
-	Type      string `xml:"type,attr"`
-	Value     string `xml:"value,attr"`
-	StartDate string `xml:"startDate,attr"`
-	EndDate   string `xml:"endDate,attr"`
+type appleHealthSample struct {
+	start, end time.Time
+	value      string
 }
 
 const (
@@ -97,16 +94,7 @@ func parseAppleHealthXMLLimited(r io.Reader) ([]SleepRecord, error) {
 func parseAppleHealthXML(r io.Reader) ([]SleepRecord, error) {
 	decoder := xml.NewDecoder(r)
 	recordCount := 0
-	// Group sleep samples by night (date of sleep start).
-	type nightData struct {
-		sleepStart time.Time
-		sleepEnd   time.Time
-		deepMins   int
-		remMins    int
-		lightMins  int
-		awakeMins  int
-	}
-	nights := make(map[string]*nightData) // keyed by date string
+	var samples []appleHealthSample
 	seenSleepRecords := make(map[string]struct{})
 
 	for {
@@ -127,94 +115,90 @@ func parseAppleHealthXML(r io.Reader) ([]SleepRecord, error) {
 			return nil, fmt.Errorf("%w: export.xml contains too many records", ErrInvalidFile)
 		}
 
-		var rec appleHealthRecord
+		var kind, value, startDate, endDate string
 		for _, attr := range se.Attr {
 			switch attr.Name.Local {
 			case "type":
-				rec.Type = attr.Value
+				kind = attr.Value
 			case "value":
-				rec.Value = attr.Value
+				value = attr.Value
 			case "startDate":
-				rec.StartDate = attr.Value
+				startDate = attr.Value
 			case "endDate":
-				rec.EndDate = attr.Value
+				endDate = attr.Value
 			}
 		}
 
-		if rec.Type != ahSleepAnalysis {
+		if kind != ahSleepAnalysis {
 			continue
 		}
-		identity := rec.Value + "\x00" + rec.StartDate + "\x00" + rec.EndDate
+		switch value {
+		case ahInBed, ahAsleepCore, ahAsleepDeep, ahAsleepREM, ahAwake, ahAsleep, ahAsleepUnspecified:
+		default:
+			continue
+		}
+		identity := value + "\x00" + startDate + "\x00" + endDate
 		if _, duplicate := seenSleepRecords[identity]; duplicate {
 			continue
 		}
 		seenSleepRecords[identity] = struct{}{}
 
-		start, err := parseAHTime(rec.StartDate)
+		start, err := parseAHTime(startDate)
 		if err != nil {
 			continue
 		}
-		end, err := parseAHTime(rec.EndDate)
-		if err != nil {
+		end, err := parseAHTime(endDate)
+		if err != nil || !validSleepInterval(start, end) {
 			continue
 		}
-
-		if !validSleepInterval(start, end) {
-			continue
-		}
-		mins := int(end.Sub(start).Minutes())
-		dateKey := SleepNightDate(start).Format("2006-01-02")
-
-		nd, ok := nights[dateKey]
-		if !ok {
-			nd = &nightData{sleepStart: start, sleepEnd: end}
-			nights[dateKey] = nd
-		}
-		if start.Before(nd.sleepStart) {
-			nd.sleepStart = start
-		}
-		if end.After(nd.sleepEnd) {
-			nd.sleepEnd = end
-		}
-
-		switch rec.Value {
-		case ahAsleepDeep:
-			nd.deepMins += mins
-		case ahAsleepREM:
-			nd.remMins += mins
-		case ahAsleepCore, ahAsleep, ahAsleepUnspecified:
-			nd.lightMins += mins
-		case ahAwake:
-			nd.awakeMins += mins
-		case ahInBed:
-			// InBed is the overall container; don't double-count.
-		}
+		samples = append(samples, appleHealthSample{start, end, value})
 	}
+	return appleHealthSessions(samples), nil
+}
 
+func appleHealthSessions(samples []appleHealthSample) []SleepRecord {
+	// Sleep stages and their in-bed container can overlap. A gap between
+	// samples ends a session, even when the next one starts on the same night.
+	slices.SortStableFunc(samples, func(a, b appleHealthSample) int { return a.start.Compare(b.start) })
 	var records []SleepRecord
-	for _, nd := range nights {
-		total := nd.deepMins + nd.remMins + nd.lightMins
-		if total == 0 {
-			total = int(nd.sleepEnd.Sub(nd.sleepStart).Minutes())
+	var session SleepRecord
+	var inBed bool
+	finish := func() {
+		session.DurationMinutes = session.DeepMinutes + session.REMMinutes + session.LightMinutes
+		if session.DurationMinutes == 0 && inBed {
+			session.DurationMinutes = int(session.SleepEnd.Sub(session.SleepStart).Minutes())
 		}
-		records = append(records, SleepRecord{
-			Date:            SleepNightDate(nd.sleepStart),
-			SleepStart:      nd.sleepStart,
-			SleepEnd:        nd.sleepEnd,
-			Source:          SourceAppleHealth,
-			DurationMinutes: total,
-			DeepMinutes:     nd.deepMins,
-			REMMinutes:      nd.remMins,
-			LightMinutes:    nd.lightMins,
-			AwakeMinutes:    nd.awakeMins,
-			IsNap:           LikelyNap(nd.sleepStart, nd.sleepEnd),
-		})
+		if session.DurationMinutes > 0 {
+			session.IsNap = LikelyNap(session.SleepStart, session.SleepEnd)
+			records = append(records, session)
+		}
 	}
-	slices.SortFunc(records, func(a, b SleepRecord) int {
-		return a.SleepStart.Compare(b.SleepStart)
-	})
+	for _, sample := range samples {
+		if session.Source == "" || sample.start.After(session.SleepEnd) {
+			finish()
+			session = SleepRecord{Date: SleepNightDate(sample.start), SleepStart: sample.start, Source: SourceAppleHealth}
+			inBed = false
+		}
+		if sample.end.After(session.SleepEnd) {
+			session.SleepEnd = sample.end
+		}
 
-	return records, nil
+		mins := int(sample.end.Sub(sample.start).Minutes())
+		switch sample.value {
+		case ahAsleepDeep:
+			session.DeepMinutes += mins
+		case ahAsleepREM:
+			session.REMMinutes += mins
+		case ahAsleepCore, ahAsleep, ahAsleepUnspecified:
+			session.LightMinutes += mins
+		case ahAwake:
+			session.AwakeMinutes += mins
+		case ahInBed:
+			inBed = true
+		}
+	}
+	finish()
+	return records
 }
 
 func parseAHTime(s string) (time.Time, error) {

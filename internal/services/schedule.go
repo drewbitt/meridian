@@ -308,29 +308,6 @@ func predictionSleepPeriods(periods []engine.SleepPeriod, wake time.Time) []engi
 	return relevant
 }
 
-// RefreshSchedule recomputes the cached schedule after an import and checks for a recent nap.
-func RefreshSchedule(app core.App, userID string) error {
-	records, settings, now, err := loadUserRecords(app, userID)
-	if err != nil {
-		return err
-	}
-	engineRecords, periods := ConvertSleepRecords(records, now.Location())
-	schedule, _ := computeSchedule(engineRecords, periods, settings, now)
-	if _, err := storeSchedule(app, userID, schedule, now); err != nil {
-		return err
-	}
-
-	// Check if any nap just ended (within last 5 min) and send a post-nap notification.
-	for _, p := range periods {
-		if p.IsNap && now.Sub(p.End) < 5*time.Minute && now.After(p.End) {
-			sendPostNapNotification(settings, userID)
-			break
-		}
-	}
-
-	return nil
-}
-
 type sleepTimingEstimate struct {
 	midpoint float64
 	rBar     float64

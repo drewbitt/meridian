@@ -4,27 +4,35 @@ package schema
 import (
 	"time"
 
+	"github.com/drewbitt/meridian/internal/ingest"
 	"github.com/pocketbase/pocketbase/core"
 )
 
 // EnsureCollections creates or updates all application collections.
 func EnsureCollections(app core.App) error {
-	if err := ensureSleepRecords(app); err != nil {
+	for _, step := range []func(core.App) error{
+		restrictNativeRegistration, ensureSleepRecords, ensureEnergySchedules, ensureSettings, ensureHabits,
+		deduplicateEnergySchedules, deduplicateExactSleepRecords,
+	} {
+		if err := step(app); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func restrictNativeRegistration(app core.App) error {
+	users, err := app.FindCollectionByNameOrId("users")
+	if err != nil {
 		return err
 	}
-	if err := ensureEnergySchedules(app); err != nil {
-		return err
+	// Meridian applies its registration policy in the registration form.
+	// PocketBase administrators can still create users through PocketBase.
+	if users.CreateRule != nil {
+		users.CreateRule = nil
+		return app.Save(users)
 	}
-	if err := ensureSettings(app); err != nil {
-		return err
-	}
-	if err := ensureHabits(app); err != nil {
-		return err
-	}
-	if err := deduplicateEnergySchedules(app); err != nil {
-		return err
-	}
-	return deduplicateExactSleepRecords(app)
+	return nil
 }
 
 // upsertCollection finds an existing collection by name or creates a new one.
@@ -185,9 +193,13 @@ func deduplicateExactSleepRecords(app core.App) error {
 	}
 	seen := make(map[string]struct{})
 	for _, record := range records {
+		source := record.GetString("source")
 		key := record.GetString("user") + "\x00" +
-			record.GetString("source") + "\x00" +
+			source + "\x00" +
 			record.GetDateTime("sleep_start").Time().UTC().Format(time.RFC3339Nano)
+		if source == ingest.SourceManual && record.GetBool("is_nap") {
+			key += "\x00nap"
+		}
 		if _, duplicate := seen[key]; !duplicate {
 			seen[key] = struct{}{}
 			continue
