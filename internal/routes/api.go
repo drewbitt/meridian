@@ -50,25 +50,22 @@ func parseImportSource(r io.Reader, filename, source string) ([]ingest.SleepReco
 }
 
 // importAndUpsert parses the uploaded file and upserts all records for the user.
-func importAndUpsert(app core.App, userID string, file io.Reader, filename, source string) (imported, total int, err error) {
+func importAndUpsert(app core.App, userID string, file io.Reader, filename, source string) (int, error) {
 	records, err := parseImportSource(file, filename, source)
 	if err != nil {
-		return 0, 0, err
+		return 0, err
 	}
-	total = len(records)
-	err = app.RunInTransaction(func(txApp core.App) error {
+	if err := app.RunInTransaction(func(txApp core.App) error {
 		for _, rec := range records {
 			if _, err := services.UpsertSleepRecord(txApp, userID, rec); err != nil {
 				return err
 			}
-			imported++
 		}
 		return nil
-	})
-	if err != nil {
-		return 0, total, fmt.Errorf("save imported records: %w", err)
+	}); err != nil {
+		return 0, fmt.Errorf("save imported records: %w", err)
 	}
-	return imported, total, nil
+	return len(records), nil
 }
 
 func registerAPIRoutes(se *core.ServeEvent, app core.App) {
@@ -108,19 +105,19 @@ func registerAPIRoutes(se *core.ServeEvent, app core.App) {
 		}
 		defer file.Close()
 
-		imported, total, err := importAndUpsert(app, userID, file, header.Filename, source)
+		imported, err := importAndUpsert(app, userID, file, header.Filename, source)
 		if err != nil {
 			return re.BadRequestError("Failed to parse file", err)
 		}
 
 		// Recompute schedule with the new sleep data.
-		if _, err := services.RefreshScheduleIfNeeded(app, userID); err != nil {
+		if err := services.RefreshSchedule(app, userID); err != nil {
 			slog.Error("failed to refresh schedule after import", "user_id", userID, "error", err)
 		}
 
 		return re.JSON(http.StatusOK, map[string]any{
 			"imported": imported,
-			"total":    total,
+			"total":    imported,
 		})
 	})
 
