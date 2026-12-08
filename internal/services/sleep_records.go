@@ -1,7 +1,7 @@
 package services
 
 import (
-	"sort"
+	"slices"
 	"time"
 
 	"github.com/drewbitt/meridian/internal/engine"
@@ -17,10 +17,6 @@ const (
 type mergedSleepPeriod struct {
 	start        time.Time
 	end          time.Time
-	deep         int
-	rem          int
-	light        int
-	awake        int
 	sleepMinutes int
 	measured     bool
 	explicitMain bool
@@ -46,10 +42,6 @@ func ConvertSleepRecords(records []*core.Record, loc ...*time.Location) ([]engin
 	if len(loc) > 0 && loc[0] != nil {
 		userLoc = loc[0]
 	}
-	if len(records) == 0 {
-		return nil, nil
-	}
-
 	var raw []mergedSleepPeriod
 	for _, record := range records {
 		start := record.GetDateTime("sleep_start").Time()
@@ -73,10 +65,6 @@ func ConvertSleepRecords(records []*core.Record, loc ...*time.Location) ([]engin
 		raw = append(raw, mergedSleepPeriod{
 			start:        start,
 			end:          end,
-			deep:         record.GetInt("deep_minutes"),
-			rem:          record.GetInt("rem_minutes"),
-			light:        record.GetInt("light_minutes"),
-			awake:        record.GetInt("awake_minutes"),
 			sleepMinutes: sleepMinutes,
 			measured:     record.GetString("source") != ingest.SourceManual,
 			explicitMain: napExplicit && !isNap,
@@ -88,8 +76,8 @@ func ConvertSleepRecords(records []*core.Record, loc ...*time.Location) ([]engin
 		return nil, nil
 	}
 
-	sort.Slice(raw, func(i, j int) bool {
-		return raw[i].start.Before(raw[j].start)
+	slices.SortFunc(raw, func(a, b mergedSleepPeriod) int {
+		return a.start.Compare(b.start)
 	})
 
 	groups := []mergedSleepPeriod{raw[0]}
@@ -104,10 +92,6 @@ func ConvertSleepRecords(records []*core.Record, loc ...*time.Location) ([]engin
 		if period.end.After(last.end) {
 			last.end = period.end
 		}
-		last.deep = max(last.deep, period.deep)
-		last.rem = max(last.rem, period.rem)
-		last.light = max(last.light, period.light)
-		last.awake = max(last.awake, period.awake)
 		last.explicitMain = last.explicitMain || period.explicitMain
 		last.explicitNap = last.explicitNap || period.explicitNap
 		last.inferredNap = last.inferredNap || period.inferredNap

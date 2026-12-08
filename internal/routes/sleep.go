@@ -81,7 +81,7 @@ func registerSleepRoutes(se *core.ServeEvent, app core.App) {
 		}
 
 		// Recompute schedule with the new sleep data.
-		if _, err := services.RefreshScheduleIfNeeded(app, userID); err != nil {
+		if err := services.RefreshSchedule(app, userID); err != nil {
 			slog.Error("failed to refresh schedule after manual entry", "user_id", userID, "error", err)
 		}
 		if err := services.RunMorningJob(app, userID); err != nil {

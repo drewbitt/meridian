@@ -16,8 +16,8 @@ CGO_ENABLED = "0"
 
 [tasks.dev]
 description = "Start development servers (templ + tailwind + air)"
-depends = ["dev:templ-watch", "dev:tailwind-watch", "dev:air"]
-wait_for = ["generate"]
+depends = ["generate"]
+run = [{ tasks = ["dev:templ-watch", "dev:tailwind-watch", "dev:air"] }]
 
 [tasks."dev:templ-watch"]
 description = "Watch and regenerate templ files"

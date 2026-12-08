@@ -17,12 +17,9 @@ import (
 	"golang.org/x/oauth2"
 )
 
-var (
-	errGoogleHealthCredentials = errors.New("google health credentials missing")
-	errGoogleHealthSaveRecords = errors.New("save google health records")
+var errGoogleHealthCredentials = errors.New("google health credentials missing")
 
-	healthSyncLocks sync.Map // map[userID]*sync.Mutex
-)
+var healthSyncLocks sync.Map // map[userID]*sync.Mutex
 
 func userHealthSyncLock(userID string) *sync.Mutex {
 	value, _ := healthSyncLocks.LoadOrStore(userID, &sync.Mutex{})
@@ -30,8 +27,8 @@ func userHealthSyncLock(userID string) *sync.Mutex {
 }
 
 // SyncGoogleHealthUser syncs reconciled Google Health sleep data for one user
-// over the inclusive local-date range and upserts every returned session.
-func SyncGoogleHealthUser(app core.App, settings *core.Record, start, end time.Time) error {
+// for today and the preceding daysBack calendar days in the user's time zone.
+func SyncGoogleHealthUser(ctx context.Context, app core.App, settings *core.Record, daysBack int) error {
 	userID := settings.GetString("user")
 	lock := userHealthSyncLock(userID)
 	lock.Lock()
@@ -57,13 +54,14 @@ func SyncGoogleHealthUser(app core.App, settings *core.Record, start, end time.T
 		RefreshToken: settings.GetString("google_health_refresh_token"),
 		Expiry:       settings.GetDateTime("google_health_token_expiry").Time(),
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	tokenSource := oauth2.ReuseTokenSource(storedToken, cfg.TokenSource(ctx, storedToken))
+	tokenSource := cfg.TokenSource(ctx, storedToken)
 	client := oauth2.NewClient(ctx, tokenSource)
 	loc := LocationFromSettings(settings)
-	records, pending, err := ingest.FetchGoogleHealthSleep(ctx, client, start, end, loc)
+	now := time.Now().In(loc)
+	records, pending, err := ingest.FetchGoogleHealthSleep(ctx, client, now.AddDate(0, 0, -daysBack), now, loc)
 	if err != nil {
 		settings.Set("google_health_last_attempt", time.Now())
 		if saveErr := app.Save(settings); saveErr != nil {
@@ -99,33 +97,24 @@ func SyncGoogleHealthUser(app core.App, settings *core.Record, start, end time.T
 		}
 	}
 
-	saveFailures := 0
-	for _, record := range records {
-		if _, err := UpsertSleepRecord(app, userID, record); err != nil {
-			slog.Error("failed to save google health record", "user_id", userID, "error", err)
-			saveFailures++
-		}
-	}
-	if saveFailures > 0 {
-		return fmt.Errorf(
-			"%w: %d of %d failed",
-			errGoogleHealthSaveRecords,
-			saveFailures,
-			len(records),
-		)
-	}
-
 	syncedAt := time.Now()
 	settings.Set("google_health_last_attempt", syncedAt)
 	settings.Set("google_health_sleep_pending", pending)
 	if !pending {
 		settings.Set("google_health_last_sync", syncedAt)
 	}
-	if err := app.Save(settings); err != nil {
-		return fmt.Errorf("save google health sync state: %w", err)
+	if err := app.RunInTransaction(func(txApp core.App) error {
+		for _, record := range records {
+			if _, err := UpsertSleepRecord(txApp, userID, record); err != nil {
+				return fmt.Errorf("upsert google health sleep: %w", err)
+			}
+		}
+		return txApp.Save(settings)
+	}); err != nil {
+		return fmt.Errorf("save google health sync: %w", err)
 	}
 	if pending {
-		return fmt.Errorf("%w", ingest.ErrSleepPending)
+		return ingest.ErrSleepPending
 	}
 	return nil
 }
@@ -140,8 +129,8 @@ func isGoogleHealthReauthorizationError(err error) bool {
 	if errors.Is(err, ingest.ErrReauthorizationRequired) {
 		return true
 	}
-	var retrieveErr *oauth2.RetrieveError
-	return errors.As(err, &retrieveErr) && retrieveErr.ErrorCode == "invalid_grant"
+	retrieveErr, ok := errors.AsType[*oauth2.RetrieveError](err)
+	return ok && retrieveErr.ErrorCode == "invalid_grant"
 }
 
 func clearGoogleHealthTokens(app core.App, settings *core.Record) {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -104,6 +105,7 @@ func main() {
 
 	if err := app.Start(); err != nil {
 		slog.Error("failed to start", "error", err)
+		os.Exit(1)
 	}
 }
 
@@ -162,13 +164,10 @@ func syncGoogleHealthForAllUsers(app *pocketbase.PocketBase) {
 	}
 
 	for _, s := range settings {
-		loc := services.LocationFromSettings(s)
-		now := time.Now().In(loc)
 		// Pull 3 days back (not just 1) to catch missed syncs, Google Health
 		// delays, and timezone edge cases. The upsert is idempotent so
 		// re-fetching already-synced days is harmless.
-		start := now.AddDate(0, 0, -3)
-		syncErr := services.SyncGoogleHealthUser(app, s, start, now)
+		syncErr := services.SyncGoogleHealthUser(context.Background(), app, s, 3)
 		if syncErr != nil && !errors.Is(syncErr, ingest.ErrSleepPending) {
 			slog.Error("google health sync failed", "user_id", s.GetString("user"), "error", syncErr)
 			continue
@@ -176,8 +175,8 @@ func syncGoogleHealthForAllUsers(app *pocketbase.PocketBase) {
 		if errors.Is(syncErr, ingest.ErrSleepPending) {
 			slog.Info("google health sleep still processing", "user_id", s.GetString("user"))
 		}
-		// Use RefreshScheduleIfNeeded so nap detection + post-nap notifications work.
-		if _, err := services.RefreshScheduleIfNeeded(app, s.GetString("user")); err != nil {
+		// Use RefreshSchedule so nap detection + post-nap notifications work.
+		if err := services.RefreshSchedule(app, s.GetString("user")); err != nil {
 			slog.Error("schedule update after sync failed", "user_id", s.GetString("user"), "error", err)
 		}
 		// Reconcile a summary that was withheld while today's main sleep was

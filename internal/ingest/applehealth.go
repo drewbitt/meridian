@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -48,7 +48,7 @@ func ParseAppleHealthZip(zipPath string) ([]SleepRecord, error) {
 	defer r.Close()
 
 	for _, f := range r.File {
-		if !strings.HasSuffix(f.Name, "export.xml") && f.Name != "apple_health_export/export.xml" {
+		if f.Name != "export.xml" && !strings.HasSuffix(f.Name, "/export.xml") {
 			continue
 		}
 		if f.UncompressedSize64 > maxAppleHealthXMLSize {
@@ -105,7 +105,6 @@ func parseAppleHealthXML(r io.Reader) ([]SleepRecord, error) {
 		remMins    int
 		lightMins  int
 		awakeMins  int
-		totalMins  int
 	}
 	nights := make(map[string]*nightData) // keyed by date string
 	seenSleepRecords := make(map[string]struct{})
@@ -181,13 +180,10 @@ func parseAppleHealthXML(r io.Reader) ([]SleepRecord, error) {
 		switch rec.Value {
 		case ahAsleepDeep:
 			nd.deepMins += mins
-			nd.totalMins += mins
 		case ahAsleepREM:
 			nd.remMins += mins
-			nd.totalMins += mins
 		case ahAsleepCore, ahAsleep, ahAsleepUnspecified:
 			nd.lightMins += mins
-			nd.totalMins += mins
 		case ahAwake:
 			nd.awakeMins += mins
 		case ahInBed:
@@ -197,7 +193,7 @@ func parseAppleHealthXML(r io.Reader) ([]SleepRecord, error) {
 
 	var records []SleepRecord
 	for _, nd := range nights {
-		total := nd.totalMins
+		total := nd.deepMins + nd.remMins + nd.lightMins
 		if total == 0 {
 			total = int(nd.sleepEnd.Sub(nd.sleepStart).Minutes())
 		}
@@ -214,8 +210,8 @@ func parseAppleHealthXML(r io.Reader) ([]SleepRecord, error) {
 			IsNap:           LikelyNap(nd.sleepStart, nd.sleepEnd),
 		})
 	}
-	sort.Slice(records, func(i, j int) bool {
-		return records[i].SleepStart.Before(records[j].SleepStart)
+	slices.SortFunc(records, func(a, b SleepRecord) int {
+		return a.SleepStart.Compare(b.SleepStart)
 	})
 
 	return records, nil
