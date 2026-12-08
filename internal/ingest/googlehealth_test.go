@@ -85,7 +85,7 @@ func TestFetchGoogleHealthSleep_ReconcilesAndPaginates(t *testing.T) {
 							"startTime": "2026-07-24T03:00:00Z",
 							"endTime": "2026-07-24T11:00:00Z"
 						},
-						"metadata": {"nap": false, "stagesStatus": "SUCCEEDED"},
+						"metadata": {"mainSleep": true, "stagesStatus": "SUCCEEDED"},
 						"summary": {
 							"minutesAsleep": "430",
 							"minutesAwake": "50",
@@ -147,6 +147,9 @@ func TestFetchGoogleHealthSleep_ReconcilesAndPaginates(t *testing.T) {
 	night := records[0]
 	if night.Source != SourceGoogleHealth {
 		t.Errorf("source = %q", night.Source)
+	}
+	if night.SourceSessionID != "night" {
+		t.Errorf("source session ID = %q, want night", night.SourceSessionID)
 	}
 	if got := night.Date.Format(time.DateOnly); got != "2026-07-23" {
 		t.Errorf("night date = %s, want 2026-07-23", got)

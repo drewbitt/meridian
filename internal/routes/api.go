@@ -151,6 +151,7 @@ func registerAPIRoutes(se *core.ServeEvent, app core.App) {
 				"duration_minutes":      r.GetInt("duration_minutes"),
 				"is_nap":                r.GetBool("is_nap"),
 				"exclude_from_forecast": r.GetBool("exclude_from_forecast"),
+				"needs_forecast_review": r.GetBool("needs_forecast_review"),
 			})
 		}
 

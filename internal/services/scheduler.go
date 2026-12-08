@@ -15,27 +15,14 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 )
 
-type scheduleUpdate int
-
-const (
-	morningJob scheduleUpdate = iota
-	newSleepData
-	sleepCorrection
-)
-
 // RunMorningJob refreshes the energy schedule and sends the daily summary when ready.
 func RunMorningJob(app core.App, userID string) error {
-	return refreshSchedule(app, userID, morningJob)
+	return refreshSchedule(app, userID, false)
 }
 
 // RefreshSchedule reconciles the forecast and notifications after new sleep data arrives.
 func RefreshSchedule(app core.App, userID string) error {
-	return refreshSchedule(app, userID, newSleepData)
-}
-
-// RefreshForecast updates the schedule after a user correction without sending alerts.
-func RefreshForecast(app core.App, userID string) error {
-	return refreshSchedule(app, userID, sleepCorrection)
+	return refreshSchedule(app, userID, true)
 }
 
 // Lock the per-user read, send and save sequence without holding a database
@@ -46,31 +33,52 @@ func lockSchedule(app core.App, userID string) func() {
 	return mu.Unlock
 }
 
-func refreshSchedule(app core.App, userID string, update scheduleUpdate) error {
+func refreshSchedule(app core.App, userID string, checkNap bool) error {
 	defer lockSchedule(app, userID)()
-
-	records, settings, now, err := loadUserRecords(app, userID)
+	forecast, err := rebuildSchedule(app, userID, !checkNap)
 	if err != nil {
 		return err
 	}
-	if settings == nil && update == morningJob {
-		return nil
+	return reconcileSleepNotifications(app, userID, forecast, checkNap)
+}
+
+type rebuiltSchedule struct {
+	record   *core.Record
+	settings *core.Record
+	schedule engine.Schedule
+	debt     engine.SleepDebt
+	periods  []engine.SleepPeriod
+	now      time.Time
+}
+
+func rebuildSchedule(app core.App, userID string, requireSettings bool) (rebuiltSchedule, error) {
+	records, settings, now, err := loadUserRecords(app, userID)
+	if err != nil {
+		return rebuiltSchedule{}, err
+	}
+	if settings == nil && requireSettings {
+		return rebuiltSchedule{}, nil
 	}
 	engineRecords, periods := ConvertSleepRecords(records, now.Location())
 	schedule, debt := computeSchedule(engineRecords, periods, settings, now)
 
 	schedRec, err := storeSchedule(app, userID, schedule, now)
 	if err != nil {
-		return fmt.Errorf("store schedule: %w", err)
+		return rebuiltSchedule{}, fmt.Errorf("store schedule: %w", err)
 	}
-	if update == sleepCorrection || !notificationsEnabled(settings) {
+	return rebuiltSchedule{record: schedRec, settings: settings, schedule: schedule, debt: debt, periods: periods, now: now}, nil
+}
+
+func reconcileSleepNotifications(app core.App, userID string, forecast rebuiltSchedule, checkNap bool) error {
+	settings, now := forecast.settings, forecast.now
+	if forecast.record == nil || !notificationsEnabled(settings) {
 		return nil
 	}
 
-	sent := loadSentKeys(schedRec)
+	sent := loadSentKeys(forecast.record)
 	previousCount := len(sent)
-	if update == newSleepData {
-		for _, p := range slices.Backward(periods) {
+	if checkNap {
+		for _, p := range slices.Backward(forecast.periods) {
 			if p.IsNap && now.After(p.End) && now.Sub(p.End) < 5*time.Minute {
 				key := "nap_" + p.End.UTC().Format(time.RFC3339Nano)
 				sendOnce(sent, userID, key, buildNotif(settings, "Nap Detected",
@@ -80,10 +88,10 @@ func refreshSchedule(app core.App, userID string, update scheduleUpdate) error {
 			}
 		}
 	}
-	if title, ready := scheduleSummaryNotification(schedule, now, now.Location()); ready && !sent["morning_summary"] {
-		sendOnce(sent, userID, "morning_summary", morningSummary(settings, title, schedule, debt, now.Location()))
+	if title, ready := scheduleSummaryNotification(forecast.schedule, now, now.Location()); ready && !sent["morning_summary"] {
+		sendOnce(sent, userID, "morning_summary", morningSummary(settings, title, forecast.schedule, forecast.debt, now.Location()))
 	}
-	return saveSentKeys(app, schedRec, sent, previousCount)
+	return saveSentKeys(app, forecast.record, sent, previousCount)
 }
 
 func morningSummary(settings *core.Record, title string, schedule engine.Schedule, debt engine.SleepDebt, loc *time.Location) Notification {

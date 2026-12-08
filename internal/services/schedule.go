@@ -12,7 +12,10 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 )
 
-const maxForecastWakeAge = 20 * time.Hour
+const (
+	maxForecastWakeAge = 20 * time.Hour
+	sleepInputDays     = 14
+)
 
 func loadUserRecords(app core.App, userID string) (records []*core.Record, settings *core.Record, now time.Time, err error) {
 	settings, err = app.FindFirstRecordByFilter("settings", "user = {:user}", map[string]any{"user": userID})
@@ -23,14 +26,33 @@ func loadUserRecords(app core.App, userID string) (records []*core.Record, setti
 	now = time.Now().In(LocationFromSettings(settings))
 	records, err = app.FindRecordsByFilter(
 		"sleep_records",
-		"user = {:user} && date >= {:since} && exclude_from_forecast = false",
+		"user = {:user} && date >= {:since} && exclude_from_forecast = false && needs_forecast_review = false",
 		"-date", 0, 0,
-		map[string]any{"user": userID, "since": PocketBaseDate(now.AddDate(0, 0, -14))},
+		map[string]any{"user": userID, "since": PocketBaseDate(now.AddDate(0, 0, -sleepInputDays))},
 	)
 	if err != nil {
 		return nil, nil, time.Time{}, fmt.Errorf("load sleep records: %w", err)
 	}
 	return records, settings, now, nil
+}
+
+// HasWithheldSleep reports whether the owner has sleep to review when a forecast is unavailable.
+func HasWithheldSleep(app core.App, userID string, now time.Time, recentOnly bool) (bool, error) {
+	filter := "user = {:user} && date >= {:since} && sleep_end <= {:now} && (exclude_from_forecast = true || needs_forecast_review = true)"
+	params := map[string]any{
+		"user":  userID,
+		"since": PocketBaseDate(now.AddDate(0, 0, -sleepInputDays)),
+		"now":   PocketBaseDateTime(now),
+	}
+	if recentOnly {
+		filter += " && sleep_end >= {:cutoff} && (is_nap = false || nap_explicit = false)"
+		params["cutoff"] = PocketBaseDateTime(now.Add(-maxForecastWakeAge))
+	}
+	_, err := app.FindFirstRecordByFilter("sleep_records", filter, params)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func sleepNeedHours(settings *core.Record) float64 {

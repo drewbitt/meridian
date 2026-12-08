@@ -57,6 +57,7 @@ func ensureSleepRecords(app core.App) error {
 		&core.DateField{Name: "sleep_start", Required: true},
 		&core.DateField{Name: "sleep_end", Required: true},
 		&core.TextField{Name: "source", Required: true},
+		&core.TextField{Name: "source_session_id", Hidden: true},
 		&core.NumberField{Name: "duration_minutes", Required: true},
 		&core.NumberField{Name: "deep_minutes"},
 		&core.NumberField{Name: "rem_minutes"},
@@ -65,6 +66,7 @@ func ensureSleepRecords(app core.App) error {
 		&core.BoolField{Name: "is_nap"},
 		&core.BoolField{Name: "nap_explicit"},
 		&core.BoolField{Name: "exclude_from_forecast"},
+		&core.BoolField{Name: "needs_forecast_review"},
 	)
 	return app.Save(c)
 }
@@ -195,11 +197,14 @@ func deduplicateExactSleepRecords(app core.App) error {
 	seen := make(map[string]struct{})
 	for _, record := range records {
 		source := record.GetString("source")
-		key := record.GetString("user") + "\x00" +
-			source + "\x00" +
-			record.GetDateTime("sleep_start").Time().UTC().Format(time.RFC3339Nano)
-		if source == ingest.SourceManual && record.GetBool("is_nap") {
-			key += "\x00nap"
+		key := record.GetString("user") + "\x00" + source
+		if sessionID := record.GetString("source_session_id"); sessionID != "" {
+			key += "\x00session\x00" + sessionID
+		} else {
+			key += "\x00start\x00" + record.GetDateTime("sleep_start").Time().UTC().Format(time.RFC3339Nano)
+			if source == ingest.SourceManual && record.GetBool("is_nap") {
+				key += "\x00nap"
+			}
 		}
 		if _, duplicate := seen[key]; !duplicate {
 			seen[key] = struct{}{}
