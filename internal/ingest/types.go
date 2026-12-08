@@ -10,6 +10,7 @@ type SleepRecord struct {
 	SleepStart      time.Time `json:"sleep_start"`
 	SleepEnd        time.Time `json:"sleep_end"`
 	Source          string    `json:"source"`
+	SourceSessionID string    `json:"source_session_id,omitempty"`
 	DurationMinutes int       `json:"duration_minutes"`
 	DeepMinutes     int       `json:"deep_minutes,omitempty"`
 	REMMinutes      int       `json:"rem_minutes,omitempty"`

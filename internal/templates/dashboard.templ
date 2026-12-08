@@ -8,7 +8,7 @@ import (
 )
 
 
-templ Dashboard(schedule engine.Schedule, debt engine.SleepDebt, resolvedHabits []services.ResolvedHabit) {
+templ Dashboard(schedule engine.Schedule, debt engine.SleepDebt, resolvedHabits []services.ResolvedHabit, hasWithheldSleep bool) {
 	@Layout("Dashboard") {
 		<div class="space-y-8">
 				<div class={ dashboardSummaryGridClass(schedule) }>
@@ -28,7 +28,7 @@ templ Dashboard(schedule engine.Schedule, debt engine.SleepDebt, resolvedHabits 
 					}
 			</div>
 
-			@TodaySchedule(schedule)
+			@TodaySchedule(schedule, hasWithheldSleep)
 
 			if len(schedule.Points) > 0 {
 				<div>
@@ -78,6 +78,7 @@ templ Dashboard(schedule engine.Schedule, debt engine.SleepDebt, resolvedHabits 
 
 				const zoneColors = {
 					'sleep_inertia': 'rgba(251, 146, 60, 0.25)',
+						'nap_recovery': 'rgba(251, 146, 60, 0.25)',
 					'morning_peak': 'rgba(251, 191, 36, 0.25)',
 					'afternoon_dip': 'rgba(244, 165, 184, 0.20)',
 					'evening_peak': 'rgba(251, 191, 36, 0.25)',
@@ -190,11 +191,18 @@ templ DebtCard(debt engine.SleepDebt) {
 	</div>
 }
 
-templ TodaySchedule(schedule engine.Schedule) {
+templ TodaySchedule(schedule engine.Schedule, hasWithheldSleep bool) {
 	<div id="today-schedule" class="section-ruled">
-		<h2 class="font-display text-lg text-gray-100 mb-4">Today</h2>
+		<div class="mb-4 flex flex-wrap items-baseline justify-between gap-2">
+			<h2 class="font-display text-lg text-gray-100">Today</h2>
+			if len(schedule.Points) > 0 {
+				<a href="/sleep#recent-sleep" class="text-sm text-dusk underline underline-offset-2 hover:text-dawn">Review recent sleep</a>
+			}
+		</div>
 		if len(schedule.Points) == 0 {
-			if schedule.AwaitingSleepData {
+			if hasWithheldSleep {
+				<p class="text-gray-400">Some recent sleep is excluded or waiting for your review. <a href="/sleep#recent-sleep" class="text-dusk underline underline-offset-2 hover:text-dawn">Review recent sleep</a> to decide which records to use.</p>
+			} else if schedule.AwaitingSleepData {
 				<p class="text-gray-400">
 					<span class="text-amber-500">Waiting for today's completed Google Health sleep.</span>
 					Meridian retries every 30 minutes and will replace this state automatically when Google finishes processing it.
@@ -206,9 +214,9 @@ templ TodaySchedule(schedule engine.Schedule) {
 			} else if schedule.Confidence == engine.ConfidenceLow && schedule.ConfidenceReason != "" {
 				<p class="text-gray-400"><span class="text-amber-500">No reliable timing forecast:</span> { schedule.ConfidenceReason }. Meridian will keep showing the sleep data it can support without inventing precise peaks.</p>
 			} else if schedule.ObservedNights > 0 {
-				<p class="text-gray-400">No recent main sleep was found, so Meridian is not guessing today's curve. <a href="/sleep" class="text-dusk hover:text-dawn transition-colors underline underline-offset-2">Check or log your sleep</a>.</p>
+				<p class="text-gray-400">Today’s forecast needs a recent main sleep. <a href="/sleep#recent-sleep" class="text-dusk hover:text-dawn transition-colors underline underline-offset-2">Review recent sleep</a>.</p>
 			} else {
-				<p class="text-gray-400">No sleep data yet. <a href="/sleep" class="text-dusk hover:text-dawn transition-colors underline underline-offset-2">Log your sleep</a> to see your energy schedule.</p>
+				<p class="text-gray-400">No sleep data yet. <a href="/sleep#log-sleep" class="text-dusk hover:text-dawn transition-colors underline underline-offset-2">Log your sleep</a> to see your energy schedule.</p>
 			}
 		} else {
 			<div class="mb-4 rounded-lg border border-night-border bg-night-deep/40 px-4 py-3 text-xs font-mono text-gray-400">
@@ -229,9 +237,9 @@ templ TodaySchedule(schedule engine.Schedule) {
 				}
 				<span class="block mt-1">Based on main sleep ending <local-time datetime={ isoTime(schedule.MorningWake) }></local-time>.</span>
 				if schedule.EnergyPattern == engine.PatternTwoPeak {
-					<span class="block mt-1">Two distinct highs and an intervening dip met the display threshold.</span>
+					<span class="block mt-1">The forecast shows two highs with a dip between them.</span>
 				} else if schedule.EnergyPattern == engine.PatternOnePeak {
-					<span class="block mt-1">One clear high is modeled today; Meridian is not inventing a second peak.</span>
+					<span class="block mt-1">The forecast shows one clear high today.</span>
 				}
 			</div>
 			<div class="flex gap-2 flex-wrap">
@@ -346,6 +354,8 @@ func zoneLabel(zone, pattern string) string {
 	switch zone {
 	case engine.ZoneSleepInertia:
 		return "Sleep Inertia"
+	case engine.ZoneNapRecovery:
+		return "Nap recovery"
 	case engine.ZoneMorningPeak:
 		if pattern == engine.PatternOnePeak {
 			return "Modeled High"
@@ -369,7 +379,7 @@ func zoneLabel(zone, pattern string) string {
 
 func zoneBadgeClass(zone string) string {
 	switch zone {
-	case engine.ZoneSleepInertia:
+	case engine.ZoneSleepInertia, engine.ZoneNapRecovery:
 		return "bg-ember-muted text-ember"
 	case engine.ZoneMorningPeak:
 		return "bg-noon-muted text-noon"
