@@ -1,6 +1,22 @@
 package templates
 
-templ SleepEntry() {
+import (
+	"strconv"
+	"time"
+)
+
+// SleepHistoryEntry holds the recorded sleep and the user's forecast preference.
+type SleepHistoryEntry struct {
+	ID       string
+	Start    time.Time
+	End      time.Time
+	Source   string
+	Minutes  int
+	IsNap    bool
+	Excluded bool
+}
+
+templ SleepEntry(history []SleepHistoryEntry) {
 	@Layout("Log Sleep") {
 		<div class="mx-auto max-w-lg">
 			<h1 class="font-display text-2xl text-gray-100 mb-6">Log Sleep</h1>
@@ -54,6 +70,44 @@ templ SleepEntry() {
 					Save Sleep Entry
 				</button>
 			</form>
+			<section id="recent-sleep" class="mt-10" aria-labelledby="recent-sleep-title">
+				<h2 id="recent-sleep-title" class="font-display text-xl text-gray-100 mb-3">Recent sleep</h2>
+				if len(history) == 0 {
+					<p class="text-sm text-gray-400">No sleep records yet.</p>
+				} else {
+					<p class="text-sm text-gray-400 mb-3">Exclude a record to leave it out of sleep debt and forecasts.</p>
+					<ul class="divide-y divide-night-border">
+						for _, entry := range history {
+							<li class="flex flex-wrap items-center justify-between gap-2 py-3">
+								<div>
+									<p class="text-sm text-gray-200">
+										{ entry.Source } · { strconv.Itoa(entry.Minutes) } min
+										if entry.IsNap {
+											· Nap
+										}
+										if entry.Excluded {
+											· Excluded
+										}
+									</p>
+									<p id={ "sleep-time-" + entry.ID } class="text-xs text-gray-400 mt-1">
+										<time datetime={ entry.Start.Format(time.RFC3339) }>{ entry.Start.Format("Jan 2, 3:04 PM") }</time>
+										to <time datetime={ entry.End.Format(time.RFC3339) }>{ entry.End.Format("Jan 2, 3:04 PM MST") }</time>
+									</p>
+								</div>
+								<form method="POST" action={ templ.URL("/sleep/" + entry.ID + "/forecast") }>
+									<button type="submit" name="excluded" value={ strconv.FormatBool(!entry.Excluded) } aria-describedby={ "sleep-time-" + entry.ID } class="btn-secondary min-h-11">
+										if entry.Excluded {
+											Restore
+										} else {
+											Exclude
+										}
+									</button>
+								</form>
+							</li>
+						}
+					</ul>
+				}
+			</section>
 		</div>
 	}
 }
