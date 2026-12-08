@@ -1,7 +1,6 @@
 .git
 .github
 .agents
-.claude
 .mise
 .air.toml
 .dockerignore
@@ -12,6 +11,8 @@ Dockerfile
 README.md
 mise.toml
 mise.*.local.toml
+assets/dist
+**/*_templ.go
 meridian
 tmp
 pb_data
