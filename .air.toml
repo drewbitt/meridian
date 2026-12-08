@@ -6,9 +6,10 @@ tmp_dir = "tmp"
   bin = "./tmp/main"
   entrypoint = ["./tmp/main", "serve", "--dir=pb_data"]
   delay = 1000
-  exclude_dir = ["assets", "tmp", "pb_data", "vendor", "testdata"]
+  exclude_dir = ["tmp", "pb_data", "vendor", "testdata"]
   exclude_regex = ["_test\\.go$"]
-  include_ext = ["go", "templ"]
+  include_ext = ["go"]
+  include_file = ["assets/dist/styles.min.css"]
   kill_delay = "2s"
   send_interrupt = true
   stop_on_error = false
