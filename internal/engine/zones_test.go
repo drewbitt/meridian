@@ -1,9 +1,40 @@
 package engine
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
+
+func TestClassifyZones_DoesNotCountNapRecoveryAsDailyDip(t *testing.T) {
+	wake := time.Date(2026, time.June, 15, 7, 0, 0, 0, time.UTC)
+	napStart := wake.Add(7 * time.Hour)
+	napEnd := napStart.Add(40 * time.Minute)
+	periods := []SleepPeriod{
+		{Start: wake.Add(-8 * time.Hour), End: wake},
+		{Start: napStart, End: napEnd, IsNap: true},
+	}
+	points := PredictEnergy(DefaultParams(), periods, wake, wake.Add(24*time.Hour))
+	fresh := ClassifyZones(points, wake, periods...)
+	cached := ClassifyZones(fresh.Points, wake)
+	for _, schedule := range []Schedule{fresh, cached} {
+		if schedule.EnergyPattern != PatternOnePeak || !schedule.AfternoonDip.IsZero() || !schedule.OptimalNapStart.IsZero() {
+			t.Fatalf("nap recovery created a daily dip or nap recommendation: pattern=%q, dip=%v, nap=%v",
+				schedule.EnergyPattern, schedule.AfternoonDip, schedule.OptimalNapStart)
+		}
+	}
+	for _, point := range fresh.Points {
+		if point.Time.Equal(napStart) && point.Zone != ZoneSleep {
+			t.Errorf("nap start zone = %q, want %q", point.Zone, ZoneSleep)
+		}
+		if point.Time.Equal(napEnd) && point.Zone != ZoneNapRecovery {
+			t.Errorf("nap end zone = %q, want %q", point.Zone, ZoneNapRecovery)
+		}
+	}
+	if !slices.Equal(cached.Points, fresh.Points) || !cached.BestFocusStart.Equal(fresh.BestFocusStart) {
+		t.Fatal("cached reclassification changed nap segments or the focus window")
+	}
+}
 
 func TestClassifyZones_BasicSchedule(t *testing.T) {
 	// Generate a typical day's energy curve.

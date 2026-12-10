@@ -1,59 +1,239 @@
 package templates
 
-templ SleepEntry() {
-	@Layout("Log Sleep") {
-		<div class="mx-auto max-w-lg">
-			<h1 class="font-display text-2xl text-gray-100 mb-6">Log Sleep</h1>
-			<form method="POST" action="/sleep" class="space-y-5">
-				<input type="hidden" name="tz" id="tz-input"/>
-				<script type="module">
-					document.getElementById('tz-input').value = Temporal.Now.timeZoneId();
-				</script>
-				<div>
-					<label for="sleep_start" class="block text-sm font-medium text-gray-400 mb-1.5">
-						Bedtime
-					</label>
-					<input
-						type="datetime-local"
-						id="sleep_start"
-						name="sleep_start"
-						required
-						class="input-field"
-						onclick="this.showPicker()"
-					/>
-				</div>
-				<div>
-					<label for="sleep_end" class="block text-sm font-medium text-gray-400 mb-1.5">
-						Wake time
-					</label>
-					<input
-						type="datetime-local"
-						id="sleep_end"
-						name="sleep_end"
-						required
-						class="input-field"
-						onclick="this.showPicker()"
-					/>
-				</div>
-				<label class="flex items-start gap-3 rounded-lg border border-night-border bg-night-deep/40 px-4 py-3">
-					<input
-						type="checkbox"
-						id="is_nap"
-						name="is_nap"
-						class="mt-0.5"
-					/>
-					<span>
-						<span class="block text-sm font-medium text-gray-200">This was a nap</span>
-						<span class="mt-0.5 block text-xs text-gray-400">Use this for a separate daytime or pre-shift sleep, not a broken segment of the same main sleep.</span>
-					</span>
-				</label>
-				<button
-					type="submit"
-					class="btn-primary"
-				>
-					Save Sleep Entry
-				</button>
-			</form>
+import (
+	"fmt"
+	"strconv"
+	"time"
+)
+
+// SleepEntryForm retains the user's input when saving an excluded entry needs confirmation.
+type SleepEntryForm struct {
+	Start            string
+	End              string
+	TimeZone         string
+	IsNap            bool
+	ConfirmExclusion bool
+}
+
+// SleepHistory contains a page of recent records grouped by overlapping time ranges.
+type SleepHistory struct {
+	Groups [][]SleepHistoryEntry
+	Page   int
+	Newer  string
+	Older  string
+}
+
+// SleepHistoryEntry holds a source record and its forecast status.
+type SleepHistoryEntry struct {
+	ID          string
+	Start       time.Time
+	End         time.Time
+	Source      string
+	Minutes     int
+	IsNap       bool
+	NapExplicit bool
+	Excluded    bool
+	NeedsReview bool
+	Updated     bool
+}
+
+templ SleepEntry(form SleepEntryForm, history SleepHistory) {
+	@Layout("Sleep") {
+		<div class="mx-auto max-w-5xl">
+			<div class="mb-6 flex items-center justify-between gap-4">
+				<h1 class="font-display text-2xl text-gray-100">Sleep</h1>
+				if len(history.Groups) > 0 && !form.ConfirmExclusion {
+					<div class="lg:hidden">
+						<a href="#log-sleep" class="btn-secondary min-h-11">Log sleep</a>
+					</div>
+				}
+			</div>
+			<div class="grid items-start gap-8 lg:grid-cols-[minmax(0,1fr)_22rem]">
+				if form.ConfirmExclusion {
+					@manualSleepForm(form)
+				}
+				<section id="recent-sleep" class="min-w-0 scroll-mt-28 lg:col-start-1 lg:row-start-1" aria-labelledby="recent-sleep-title">
+					<h2 id="recent-sleep-title" class="font-display text-xl text-gray-100">Recent sleep</h2>
+					if len(history.Groups) == 0 {
+						if history.Page == 1 {
+							<p class="mt-2 text-sm text-gray-400">No sleep records yet.</p>
+						} else {
+							<p class="mt-2 text-sm text-gray-400">No records on this page.</p>
+						}
+					} else {
+						<p class="mb-4 mt-2 max-w-xl text-sm text-gray-400">Excluding a record keeps it in your history and leaves it out of sleep debt and forecasts.</p>
+						<ul class="divide-y divide-night-border rounded-xl border border-night-border bg-night-deep/40 px-3 sm:px-5">
+							for _, group := range history.Groups {
+								<li>
+									if len(group) > 1 {
+										<p class="pt-3 text-xs font-medium text-gray-400">Overlapping records</p>
+									}
+									<div class="divide-y divide-night-border/60">
+										for _, entry := range group {
+											@sleepHistoryRow(entry, history.Page)
+										}
+									</div>
+								</li>
+							}
+						</ul>
+					}
+					if history.Newer != "" || history.Older != "" {
+						<nav aria-label="Sleep history pages" class="mt-4 flex flex-wrap items-center justify-between gap-3">
+							<p class="text-sm text-gray-400">Page { strconv.Itoa(history.Page) }</p>
+							<div class="flex flex-wrap gap-2">
+								if history.Newer != "" {
+									<a class="btn-secondary min-h-11" href={ templ.URL(history.Newer) }>Newer records</a>
+								}
+								if history.Older != "" {
+									<a class="btn-secondary min-h-11" href={ templ.URL(history.Older) }>Older records</a>
+								}
+							</div>
+						</nav>
+					}
+				</section>
+				if !form.ConfirmExclusion {
+					@manualSleepForm(form)
+				}
+			</div>
 		</div>
+		<script type="module">
+			const updatedSleep = document.querySelector('[data-sleep-updated]');
+			if (updatedSleep) {
+				window.addEventListener('load', () => requestAnimationFrame(() => {
+					updatedSleep.scrollIntoView({block: 'start'});
+					updatedSleep.querySelector('button').focus({preventScroll: true});
+				}), {once: true});
+			}
+		</script>
 	}
+}
+
+templ manualSleepForm(form SleepEntryForm) {
+	<section id="log-sleep" class="scroll-mt-28 rounded-xl border border-night-border bg-night-deep/40 p-4 sm:p-5 lg:col-start-2 lg:row-start-1" aria-labelledby="log-sleep-title">
+		<h2 id="log-sleep-title" class="mb-4 font-display text-xl text-gray-100">Log sleep</h2>
+		<form method="POST" action="/sleep" class="space-y-4">
+			<input type="hidden" name="tz" id="tz-input" value={ form.TimeZone }/>
+			<script type="module">
+				const tzInput = document.getElementById('tz-input');
+				if (!tzInput.value) tzInput.value = Temporal.Now.timeZoneId();
+			</script>
+			<div>
+				<label for="sleep_start" class="mb-1.5 block text-sm font-medium text-gray-400">Bedtime</label>
+				<input type="datetime-local" id="sleep_start" name="sleep_start" required class="input-field" value={ form.Start }/>
+			</div>
+			<div>
+				<label for="sleep_end" class="mb-1.5 block text-sm font-medium text-gray-400">Wake time</label>
+				<input type="datetime-local" id="sleep_end" name="sleep_end" required class="input-field" value={ form.End }/>
+			</div>
+			<label class="flex items-start gap-3 rounded-lg border border-night-border bg-night-deep/40 px-4 py-3">
+				<input type="checkbox" id="is_nap" name="is_nap" class="mt-0.5" checked?={ form.IsNap }/>
+				<span>
+					<span class="block text-sm font-medium text-gray-200">This was a nap</span>
+					<span class="mt-0.5 block text-xs text-gray-400">Use this for a separate sleep, such as a daytime or pre-shift nap.</span>
+				</span>
+			</label>
+			if form.ConfirmExclusion {
+				<p id="manual-sleep-choice" class="rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-sm text-amber-100">The existing manual record is excluded. Choose how to use the corrected entry.</p>
+				<div class="grid gap-2">
+					<button type="submit" name="excluded" value="false" aria-describedby="manual-sleep-choice" autofocus class="btn-primary min-h-11 scroll-mt-32">Save and include</button>
+					<button type="submit" name="excluded" value="true" aria-describedby="manual-sleep-choice" class="btn-secondary min-h-11 justify-center">Save and keep excluded</button>
+				</div>
+			} else {
+				<button type="submit" class="btn-primary min-h-11">Save sleep entry</button>
+			}
+		</form>
+	</section>
+}
+
+templ sleepHistoryRow(entry SleepHistoryEntry, page int) {
+	<div id={ "sleep-" + entry.ID } data-sleep-updated?={ entry.Updated } class="grid scroll-mt-28 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2 py-3">
+		<div class="min-w-0 self-center">
+			<p class="text-sm font-medium text-gray-100" id={ "sleep-date-" + entry.ID }>
+				{ entry.Start.Format("Jan 2, 2006") } <span class="font-normal text-gray-300">· { formatSleepDuration(entry.Minutes) }</span>
+			</p>
+			<p class="mt-1 text-xs text-gray-400" id={ "sleep-source-" + entry.ID }>
+				{ entry.Source }
+				if entry.IsNap && entry.NapExplicit {
+					<span> · Marked as nap</span>
+				} else if entry.IsNap {
+					<span> · Possible nap</span>
+				}
+			</p>
+			<p id={ "sleep-time-" + entry.ID } class="mt-1 text-xs text-gray-300">
+				<time datetime={ entry.Start.Format(time.RFC3339) }>{ sleepHistoryStartTime(entry) }</time>
+				to <time datetime={ entry.End.Format(time.RFC3339) }>{ sleepHistoryEndTime(entry) }</time>
+			</p>
+			if entry.NeedsReview {
+				<p class="mt-2 inline-flex rounded-md border border-amber-400/25 bg-amber-400/10 px-2 py-0.5 text-xs font-medium text-amber-200">Needs review</p>
+			} else if entry.Excluded {
+				<p class="mt-2 inline-flex rounded-md border border-night-border bg-night-card px-2 py-0.5 text-xs font-medium text-gray-300">Excluded</p>
+			}
+		</div>
+		<form method="POST" action={ templ.URL("/sleep/" + entry.ID + "/forecast") } class="self-center">
+			<input type="hidden" name="page" value={ strconv.Itoa(page) }/>
+			if entry.NeedsReview {
+				<div class="flex flex-col items-stretch gap-2 sm:flex-row">
+					@sleepForecastButton(entry, "Include", false)
+					@sleepForecastButton(entry, "Keep excluded", true)
+				</div>
+			} else if entry.Excluded {
+				@sleepForecastButton(entry, "Restore", false)
+			} else {
+				@sleepForecastButton(entry, "Exclude", true)
+			}
+		</form>
+		if entry.NeedsReview {
+			<p id={ "sleep-status-" + entry.ID } class="col-span-2 text-xs text-gray-400">This import overlapped an excluded or unreviewed record.</p>
+		} else if entry.Updated {
+			<p id={ "sleep-status-" + entry.ID } role="status" class="col-span-2 text-xs text-dusk">
+				if entry.Excluded {
+					Excluded from sleep debt and forecasts.
+				} else {
+					Included in sleep debt and forecasts.
+				}
+			</p>
+		}
+	</div>
+}
+
+templ sleepForecastButton(entry SleepHistoryEntry, label string, excluded bool) {
+	<button type="submit" name="excluded" value={ strconv.FormatBool(excluded) } aria-describedby={ sleepForecastDescription(entry) } class="btn-secondary min-h-11 justify-center text-center">{ label }</button>
+}
+
+func sleepForecastDescription(entry SleepHistoryEntry) string {
+	description := "sleep-date-" + entry.ID + " sleep-source-" + entry.ID + " sleep-time-" + entry.ID
+	if entry.Updated || entry.NeedsReview {
+		description += " sleep-status-" + entry.ID
+	}
+	return description
+}
+
+func formatSleepDuration(minutes int) string {
+	if minutes < 60 {
+		return fmt.Sprintf("%d min", minutes)
+	}
+	hours, remaining := minutes/60, minutes%60
+	if remaining == 0 {
+		return fmt.Sprintf("%d hr", hours)
+	}
+	return fmt.Sprintf("%d hr %d min", hours, remaining)
+}
+
+func sleepHistoryStartTime(entry SleepHistoryEntry) string {
+	startZone, startOffset := entry.Start.Zone()
+	endZone, endOffset := entry.End.Zone()
+	if startZone != endZone || startOffset != endOffset {
+		return entry.Start.Format("3:04 PM MST")
+	}
+	return entry.Start.Format("3:04 PM")
+}
+
+func sleepHistoryEndTime(entry SleepHistoryEntry) string {
+	if entry.Start.Year() != entry.End.Year() {
+		return entry.End.Format("Jan 2, 2006 3:04 PM MST")
+	}
+	if entry.Start.YearDay() != entry.End.YearDay() {
+		return entry.End.Format("Jan 2, 3:04 PM MST")
+	}
+	return entry.End.Format("3:04 PM MST")
 }

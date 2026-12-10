@@ -90,9 +90,9 @@ func ClassifyZonesForSleepNeed(points []EnergyPoint, wakeTime time.Time, sleepNe
 	classified := make([]EnergyPoint, len(points))
 	copy(classified, points)
 	for i := range classified {
-		// A cached post-nap recovery label cannot be reconstructed without the
-		// original nap interval. Preserve it; recompute every other zone.
-		if classified[i].Zone != ZoneNapRecovery {
+		// Cached sleep and recovery labels preserve the measured nap interval
+		// when the caller only has the saved curve.
+		if classified[i].Zone != ZoneSleep && classified[i].Zone != ZoneNapRecovery {
 			classified[i].Zone = ""
 		}
 	}
@@ -102,13 +102,29 @@ func ClassifyZonesForSleepNeed(points []EnergyPoint, wakeTime time.Time, sleepNe
 	targetSleep := wakeTime.Add(time.Duration((24 - sleepNeedHours) * float64(time.Hour)))
 	windDownStart := targetSleep.Add(-2 * time.Hour)
 
-	// Mark actual sleep first and collect awake points eligible for shape
-	// detection. A nap interval must not be mistaken for a dip or peak.
+	for _, sp := range sleepPeriods {
+		if !sp.IsNap {
+			continue
+		}
+		recoveryEnd := sp.End.Add(30 * time.Minute)
+		for i := range classified {
+			p := &classified[i]
+			if p.Zone != ZoneSleep && !p.Time.Before(sp.End) && p.Time.Before(recoveryEnd) {
+				p.Zone = ZoneNapRecovery
+			}
+		}
+	}
+
+	// Split awake samples at sleep and recovery, so smoothing and extrema
+	// never bridge a nap or turn its inertia into a daily dip.
 	var eligible []int
 	for i := range classified {
 		point := &classified[i]
 		if point.Time.Before(wakeTime) || inAnySleep(point.Time, sleepPeriods) {
 			point.Zone = ZoneSleep
+			continue
+		}
+		if point.Zone == ZoneSleep || point.Zone == ZoneNapRecovery {
 			continue
 		}
 		if point.Time.Before(inertiaEnd) {
@@ -124,64 +140,55 @@ func ClassifyZonesForSleepNeed(points []EnergyPoint, wakeTime time.Time, sleepNe
 
 	type extremum struct {
 		idx   int
-		isMax bool
 		value float64
 		time  time.Time
 	}
-	smoothed := smoothAlertness(classified, eligible, 3)
-	var maxima []extremum
-	for i := 1; i < len(eligible)-1; i++ {
-		if smoothed[i] > smoothed[i-1] && smoothed[i] >= smoothed[i+1] {
-			idx := eligible[i]
-			maxima = append(maxima, extremum{idx, true, smoothed[i], classified[idx].Time})
-		}
-	}
-
-	var morningPeak, afternoonDip, eveningPeak *extremum
+	var morningPeak, afternoonDip, eveningPeak, solePeak *extremum
 	bestProminence := 0.0
-	for i := 0; i < len(maxima); i++ {
-		for j := i + 1; j < len(maxima); j++ {
-			first, second := maxima[i], maxima[j]
-			if second.time.Sub(first.time) < 2*time.Hour {
-				continue
+	for start := 0; start < len(eligible); {
+		end := start + 1
+		for end < len(eligible) && eligible[end] == eligible[end-1]+1 {
+			end++
+		}
+		run := eligible[start:end]
+		start = end
+		smoothed := smoothAlertness(classified, run, 3)
+		var maxima []int
+		for i, idx := range run {
+			// Twelve consecutive five-minute samples provide an hour of context.
+			if len(run) >= 12 && (solePeak == nil || smoothed[i] > solePeak.value) {
+				solePeak = &extremum{idx, smoothed[i], classified[idx].Time}
 			}
-			minimum := extremum{value: math.MaxFloat64}
-			for k, idx := range eligible {
-				pointTime := classified[idx].Time
-				if !pointTime.After(first.time) || !pointTime.Before(second.time) {
+			if i > 0 && i < len(run)-1 && smoothed[i] > smoothed[i-1] && smoothed[i] >= smoothed[i+1] {
+				maxima = append(maxima, i)
+			}
+		}
+		for i, first := range maxima {
+			for _, second := range maxima[i+1:] {
+				firstPoint, secondPoint := classified[run[first]], classified[run[second]]
+				if secondPoint.Time.Sub(firstPoint.Time) < 2*time.Hour || second-first < 2 {
 					continue
 				}
-				if smoothed[k] < minimum.value {
-					minimum = extremum{idx: idx, value: smoothed[k], time: pointTime}
+				dip := first + 1
+				for k := dip + 1; k < second; k++ {
+					if smoothed[k] < smoothed[dip] {
+						dip = k
+					}
 				}
-			}
-			if minimum.value == math.MaxFloat64 {
-				continue
-			}
-			prominence := math.Min(first.value-minimum.value, second.value-minimum.value)
-			if prominence*0.6 >= minimumDisplayedKSSProminence && prominence > bestProminence {
-				firstCopy, minimumCopy, secondCopy := first, minimum, second
-				morningPeak = &firstCopy
-				afternoonDip = &minimumCopy
-				eveningPeak = &secondCopy
-				bestProminence = prominence
+				prominence := math.Min(smoothed[first], smoothed[second]) - smoothed[dip]
+				if prominence*0.6 >= minimumDisplayedKSSProminence && prominence > bestProminence {
+					morningPeak = &extremum{run[first], smoothed[first], firstPoint.Time}
+					afternoonDip = &extremum{run[dip], smoothed[dip], classified[run[dip]].Time}
+					eveningPeak = &extremum{run[second], smoothed[second], secondPoint.Time}
+					bestProminence = prominence
+				}
 			}
 		}
 	}
 
 	pattern := PatternTwoPeak
-	var solePeak *extremum
 	if morningPeak == nil {
 		pattern = PatternUnclear
-		// Do not label a peak from a tiny partial series. At 5-minute sampling,
-		// twelve eligible points provide one hour of post-inertia context.
-		if len(eligible) >= 12 {
-			for k, idx := range eligible {
-				if solePeak == nil || smoothed[k] > solePeak.value {
-					solePeak = &extremum{idx: idx, isMax: true, value: smoothed[k], time: classified[idx].Time}
-				}
-			}
-		}
 		if solePeak != nil {
 			pattern = PatternOnePeak
 			if solePeak.time.Before(wakeTime.Add(8 * time.Hour)) {
@@ -211,7 +218,7 @@ func ClassifyZonesForSleepNeed(points []EnergyPoint, wakeTime time.Time, sleepNe
 
 	for i := range classified {
 		p := &classified[i]
-		if p.Zone != ZoneSleep && !p.Time.Before(windDownStart) && p.Time.Before(targetSleep) {
+		if p.Zone != ZoneSleep && p.Zone != ZoneNapRecovery && !p.Time.Before(windDownStart) && p.Time.Before(targetSleep) {
 			p.Zone = ZoneMelatoninWindow
 		}
 	}
@@ -227,22 +234,6 @@ func ClassifyZonesForSleepNeed(points []EnergyPoint, wakeTime time.Time, sleepNe
 			if p.Time.After(peakForWindDown.time) && p.Alertness < windDownThreshold && p.Zone == ZoneNormal {
 				if p.Time.Before(windDownStart) {
 					p.Zone = ZoneWindDown
-				}
-			}
-		}
-	}
-
-	for _, sp := range sleepPeriods {
-		if !sp.IsNap {
-			continue
-		}
-		napEnd := sp.End
-		recoveryEnd := napEnd.Add(30 * time.Minute)
-		for i := range classified {
-			p := &classified[i]
-			if !p.Time.Before(napEnd) && p.Time.Before(recoveryEnd) {
-				if p.Zone != ZoneSleep {
-					p.Zone = ZoneNapRecovery
 				}
 			}
 		}

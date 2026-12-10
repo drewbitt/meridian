@@ -35,29 +35,50 @@ func lockSchedule(app core.App, userID string) func() {
 
 func refreshSchedule(app core.App, userID string, checkNap bool) error {
 	defer lockSchedule(app, userID)()
-
-	records, settings, now, err := loadUserRecords(app, userID)
+	forecast, err := rebuildSchedule(app, userID, !checkNap)
 	if err != nil {
 		return err
 	}
-	if settings == nil && !checkNap {
-		return nil
+	return reconcileSleepNotifications(app, userID, forecast, checkNap)
+}
+
+type rebuiltSchedule struct {
+	record   *core.Record
+	settings *core.Record
+	schedule engine.Schedule
+	debt     engine.SleepDebt
+	periods  []engine.SleepPeriod
+	now      time.Time
+}
+
+func rebuildSchedule(app core.App, userID string, requireSettings bool) (rebuiltSchedule, error) {
+	records, settings, now, err := loadUserRecords(app, userID)
+	if err != nil {
+		return rebuiltSchedule{}, err
+	}
+	if settings == nil && requireSettings {
+		return rebuiltSchedule{}, nil
 	}
 	engineRecords, periods := ConvertSleepRecords(records, now.Location())
 	schedule, debt := computeSchedule(engineRecords, periods, settings, now)
 
 	schedRec, err := storeSchedule(app, userID, schedule, now)
 	if err != nil {
-		return fmt.Errorf("store schedule: %w", err)
+		return rebuiltSchedule{}, fmt.Errorf("store schedule: %w", err)
 	}
-	if !notificationsEnabled(settings) {
+	return rebuiltSchedule{record: schedRec, settings: settings, schedule: schedule, debt: debt, periods: periods, now: now}, nil
+}
+
+func reconcileSleepNotifications(app core.App, userID string, forecast rebuiltSchedule, checkNap bool) error {
+	settings, now := forecast.settings, forecast.now
+	if forecast.record == nil || !notificationsEnabled(settings) {
 		return nil
 	}
 
-	sent := loadSentKeys(schedRec)
+	sent := loadSentKeys(forecast.record)
 	previousCount := len(sent)
 	if checkNap {
-		for _, p := range slices.Backward(periods) {
+		for _, p := range slices.Backward(forecast.periods) {
 			if p.IsNap && now.After(p.End) && now.Sub(p.End) < 5*time.Minute {
 				key := "nap_" + p.End.UTC().Format(time.RFC3339Nano)
 				sendOnce(sent, userID, key, buildNotif(settings, "Nap Detected",
@@ -67,10 +88,10 @@ func refreshSchedule(app core.App, userID string, checkNap bool) error {
 			}
 		}
 	}
-	if title, ready := scheduleSummaryNotification(schedule, now, now.Location()); ready && !sent["morning_summary"] {
-		sendOnce(sent, userID, "morning_summary", morningSummary(settings, title, schedule, debt, now.Location()))
+	if title, ready := scheduleSummaryNotification(forecast.schedule, now, now.Location()); ready && !sent["morning_summary"] {
+		sendOnce(sent, userID, "morning_summary", morningSummary(settings, title, forecast.schedule, forecast.debt, now.Location()))
 	}
-	return saveSentKeys(app, schedRec, sent, previousCount)
+	return saveSentKeys(app, forecast.record, sent, previousCount)
 }
 
 func morningSummary(settings *core.Record, title string, schedule engine.Schedule, debt engine.SleepDebt, loc *time.Location) Notification {

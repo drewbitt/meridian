@@ -18,7 +18,7 @@ Create your account at [http://127.0.0.1:8090](http://127.0.0.1:8090). Registrat
 
 | Source | How to add it |
 | --- | --- |
-| Manual | Use **Log Sleep** |
+| Manual | Open **Sleep** and use **Log sleep** |
 | Google Health, including Fitbit and Pixel Watch | Connect in **Settings** for sync every 30 minutes. [OAuth setup](docs/google-health.md) |
 | Health Connect | Upload a compatible sleep-session JSON export |
 | Apple Health | Upload a ZIP or `export.xml` |

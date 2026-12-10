@@ -19,6 +19,9 @@ type healthConnectSleepSession struct {
 	StartTime string                    `json:"startTime"`
 	EndTime   string                    `json:"endTime"`
 	Stages    []healthConnectSleepStage `json:"stages"`
+	Metadata  struct {
+		ID string `json:"id"`
+	} `json:"metadata"`
 }
 
 type healthConnectSleepStage struct {
@@ -64,6 +67,7 @@ func ParseHealthConnect(r io.Reader) ([]SleepRecord, error) {
 			SleepStart:      start,
 			SleepEnd:        end,
 			Source:          SourceHealthConnect,
+			SourceSessionID: session.Metadata.ID,
 			DurationMinutes: int(end.Sub(start).Minutes()),
 			IsNap:           LikelyNap(start, end),
 		}

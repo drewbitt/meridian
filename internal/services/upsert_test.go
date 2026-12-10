@@ -76,3 +76,63 @@ func TestUpsertSleepRecord_GoogleHealthAbsorbsOverlappingLegacyFitbitRow(t *test
 		t.Errorf("sleep record count = %d, want 1", count)
 	}
 }
+
+func TestUpsertSleepRecord_PreservesChoiceWhenIdentifiedSessionMoves(t *testing.T) {
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { app.Cleanup() })
+	if err := schema.EnsureCollections(app); err != nil {
+		t.Fatal(err)
+	}
+	user, err := app.FindAuthRecordByEmail("users", "test@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 7, 24, 3, 0, 0, 0, time.UTC)
+	sleep := ingest.SleepRecord{
+		Date: ingest.SleepNightDate(start), SleepStart: start, SleepEnd: start.Add(8 * time.Hour),
+		Source: ingest.SourceGoogleHealth, DurationMinutes: 480,
+	}
+	legacy, err := UpsertSleepRecord(app, user.Id, sleep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy.Set("exclude_from_forecast", true)
+	if err := app.Save(legacy); err != nil {
+		t.Fatal(err)
+	}
+
+	sleep.SourceSessionID = "source-session"
+	if _, err := UpsertSleepRecord(app, user.Id, sleep); err != nil {
+		t.Fatal(err)
+	}
+	sleep.SleepStart = start.Add(time.Minute)
+	sleep.DurationMinutes--
+	updated, err := UpsertSleepRecord(app, user.Id, sleep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Id != legacy.Id || !updated.GetBool("exclude_from_forecast") || updated.GetBool("needs_forecast_review") {
+		t.Fatal("identified revision should update the excluded record in place")
+	}
+	if updated.GetInt("duration_minutes") != sleep.DurationMinutes || !updated.GetDateTime("sleep_start").Time().Equal(sleep.SleepStart) {
+		t.Fatal("identified revision should update the measured time and duration")
+	}
+
+	sleep.SourceSessionID = "another-source-session"
+	separate, err := UpsertSleepRecord(app, user.Id, sleep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if separate.Id == updated.Id || !separate.GetBool("needs_forecast_review") {
+		t.Fatal("a distinct identified session should be retained for review")
+	}
+	if err := schema.EnsureCollections(app); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.FindRecordById("sleep_records", separate.Id); err != nil {
+		t.Fatalf("distinct sessions with the same start must survive a schema refresh: %v", err)
+	}
+}

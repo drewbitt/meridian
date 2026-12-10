@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -24,8 +25,17 @@ func registerDashboardRoutes(se *core.ServeEvent, app core.App) {
 			debt = engine.SleepDebt{}
 		}
 
-		resolvedHabits := services.ResolveAllHabits(app, userID, schedule, services.UserLocation(app, userID))
-		return render(re, templates.Dashboard(schedule, debt, resolvedHabits))
+		loc := services.UserLocation(app, userID)
+		var hasWithheldSleep bool
+		if err == nil && len(schedule.Points) == 0 && schedule.Confidence != engine.ConfidenceLow {
+			requireRecentMain := schedule.AwaitingSleepData || debt.ObservedNights > 0
+			hasWithheldSleep, err = services.HasWithheldSleep(app, userID, time.Now().In(loc), requireRecentMain)
+			if err != nil {
+				slog.Error("could not check sleep to review", "user_id", userID, "error", err)
+			}
+		}
+		resolvedHabits := services.ResolveAllHabits(app, userID, schedule, loc)
+		return render(re, templates.Dashboard(schedule, debt, resolvedHabits, hasWithheldSleep))
 	})
 }
 
