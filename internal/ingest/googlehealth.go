@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -91,6 +93,7 @@ type googleHealthSleepInterval struct {
 type googleHealthSleepMetadata struct {
 	Nap          *bool  `json:"nap"`
 	Main         *bool  `json:"main"`
+	MainSleep    *bool  `json:"mainSleep"`
 	Processed    *bool  `json:"processed"`
 	StagesStatus string `json:"stagesStatus"`
 }
@@ -286,11 +289,17 @@ func parseGoogleHealthSleepPoints(
 		}
 
 		isNap, napExplicit := googleHealthNap(point.Sleep.Metadata, start.In(loc), end.In(loc))
+		sessionID := cmp.Or(point.DataPointName, point.Name)
+		if sessionID != "" {
+			// The resource can use either "me" or the numeric user ID.
+			sessionID = path.Base(sessionID)
+		}
 		records = append(records, SleepRecord{
 			Date:            SleepNightDate(start.In(loc)),
 			SleepStart:      start,
 			SleepEnd:        end,
 			Source:          SourceGoogleHealth,
+			SourceSessionID: sessionID,
 			DurationMinutes: durationMinutes,
 			DeepMinutes:     deep,
 			REMMinutes:      rem,
@@ -309,6 +318,9 @@ func googleHealthNap(
 ) (isNap, explicit bool) {
 	if metadata.Nap != nil {
 		return *metadata.Nap, true
+	}
+	if metadata.MainSleep != nil {
+		return !*metadata.MainSleep, true
 	}
 	// The current protobuf exposes nap, but an official preview example used
 	// main. Supporting it here costs nothing and protects existing preview data.

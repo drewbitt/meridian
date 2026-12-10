@@ -102,6 +102,20 @@ shape and timing. The old 0.8 adjustment did not even create an actionable dip
 under the current conservative classifier. Meridian therefore uses 0.5 and
 accepts that ordinary FIPS days are usually one-peak days.
 
+### Logged naps and false second peaks
+
+A follow-up replay used the same 72 wake, sleep-duration, phase, and debt
+combinations with naps starting at 12:00, 14:00, or 16:00. The default model
+previously reported two highs in 197 of 216 scenarios with a 40-minute nap and
+62 of 216 with a 90-minute nap. Every intervening dip fell in the first 30 minutes
+after the nap. The no-nap and 20-minute cases produced zero two-high forecasts.
+
+The classifier now evaluates each uninterrupted awake segment separately and
+keeps the nap and recovery labels in cached curves. The repeated replay found
+zero two-high forecasts across all 720 scenarios under the published parameters.
+The existing high-amplitude simulation still detects two peaks in 40 of 72
+uninterrupted examples. The replay checks classification on synthetic inputs.
+
 ### Chronotype sensitivity
 
 With an otherwise fixed 07:00 wake and eight-hour sleep, phase shifts from -2 to
@@ -191,7 +205,7 @@ Google Health can expose a detected sleep before its processing is complete:
 | Completed sleep appears | Upsert today plus the previous three days, recompute the schedule, replace the waiting state, and reconcile the daily summary immediately. |
 | Sleep arrives within four hours of wake | Send one “Good morning!” summary. |
 | Sleep arrives later on the same local date | Send one “Today's sleep synced” summary rather than a belated greeting. |
-| Google Health revises the same sleep later | Upsert by source and start time and recompute the dashboard; the summary remains deduplicated. |
+| Google Health revises the same sleep later | Match the source's session ID when available, with an exact-start fallback for legacy records. A new overlapping record from the same source is held for review if the earlier record was excluded or held for review. The summary remains deduplicated. |
 | No current main sleep within 20 hours | Withhold the curve instead of anchoring a new day to an old wake. |
 
 Periodic Google Health sync is therefore the primary wake-driven trigger. The 08:07
@@ -262,6 +276,32 @@ Circadian analysis guidance also emphasizes visual inspection, individual
 analysis, noise, and avoiding forced rhythms:
 
 <https://pmc.ncbi.nlm.nih.gov/articles/PMC3663600/>
+
+### Recent evidence on personal phase and alertness
+
+- The original FIPS aircrew study linked predictions to real-world subjective
+  sleepiness. Its exploratory reduced model used homeostatic pressure and
+  chronotype-adjusted circadian phase alone. That gives Meridian a simpler
+  comparator for held-out testing. <https://doi.org/10.1371/journal.pone.0108679>
+- A wearable study published in the 2026 issue of *Journal of Biological Rhythms*
+  compared phase estimates against measured dim-light melatonin onset in 56
+  regular-schedule participants and 32 shift workers. Longer recordings helped
+  on regular schedules, while shift-worker error improved little. Light patterns
+  and initialization matter when comparing phase models.
+  <https://pmc.ncbi.nlm.nih.gov/articles/PMC12694990/>
+- In a later-life home cohort, activity-based phase estimates from four models
+  averaged about 1.4 hours of absolute error or less against measured melatonin
+  onset. Test activity alongside light, and validate daytime alertness and
+  second-peak timing as separate outcomes. <https://doi.org/10.1111/jsr.14425>
+- A 2026 preprint models subjective sleepiness as the distance between
+  homeostatic pressure and a circadian-modulated sleep threshold. The study uses
+  experimental phase markers and is a candidate for comparison with FIPS and a
+  two-process baseline. <https://doi.org/10.64898/2026.08.10.743860>
+
+Preserve source intervals and the user's inclusion decisions. They allow the
+same day to be replayed with or without an uncertain record. Compare which
+candidate estimates improve on future-day sleepiness and vigilance, especially
+on nap days and days with missing or overlapping imports.
 
 ## Required external validation before claiming better peaks
 

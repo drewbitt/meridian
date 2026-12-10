@@ -143,13 +143,15 @@ func registerAPIRoutes(se *core.ServeEvent, app core.App) {
 		var result []map[string]any
 		for _, r := range records {
 			result = append(result, map[string]any{
-				"id":               r.Id,
-				"date":             r.GetDateTime("date").Time(),
-				"sleep_start":      r.GetDateTime("sleep_start").Time(),
-				"sleep_end":        r.GetDateTime("sleep_end").Time(),
-				"source":           r.GetString("source"),
-				"duration_minutes": r.GetInt("duration_minutes"),
-				"is_nap":           r.GetBool("is_nap"),
+				"id":                    r.Id,
+				"date":                  r.GetDateTime("date").Time(),
+				"sleep_start":           r.GetDateTime("sleep_start").Time(),
+				"sleep_end":             r.GetDateTime("sleep_end").Time(),
+				"source":                r.GetString("source"),
+				"duration_minutes":      r.GetInt("duration_minutes"),
+				"is_nap":                r.GetBool("is_nap"),
+				"exclude_from_forecast": r.GetBool("exclude_from_forecast"),
+				"needs_forecast_review": r.GetBool("needs_forecast_review"),
 			})
 		}
 
