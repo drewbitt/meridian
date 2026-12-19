@@ -4,7 +4,7 @@ set -eu
 # renovate: datasource=npm depName=chart.js
 CHARTJS_VERSION=4.5.1
 # renovate: datasource=npm depName=temporal-polyfill
-TEMPORAL_POLYFILL_VERSION=0.3.2
+TEMPORAL_POLYFILL_VERSION=1.0.9
 
 mkdir -p assets/dist
 templ generate
