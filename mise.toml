@@ -2,7 +2,7 @@
 "github:tailwindlabs/tailwindcss" = "4.3.5"
 go = "1.27.4"
 "go:github.com/a-h/templ/cmd/templ" = "0.3.1118"
-"go:github.com/air-verse/air" = "1.67.4"
+"go:github.com/air-verse/air" = "1.68.0"
 golangci-lint = "2.15.0"
 git-cliff = "2.14.2"
 
