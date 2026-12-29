@@ -2,7 +2,7 @@
 set -eu
 
 # renovate: datasource=npm depName=chart.js
-CHARTJS_VERSION=4.5.1
+CHARTJS_VERSION=4.6.4
 # renovate: datasource=npm depName=temporal-polyfill
 TEMPORAL_POLYFILL_VERSION=0.3.2
 
